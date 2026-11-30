@@ -21,7 +21,7 @@ def execute(target, code):
     with tempfile.TemporaryFile() as output:
         proc = subprocess.Popen(TARGETS[target][1] + [code], stdout=output,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                start_new_session=True, env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+                                start_new_session=True, env={"PATH": "/usr/local/bin:" + os.defpath, "LANG": "C.UTF-8"},
                                 cwd=os.environ.get("MENTOR_WORKDIR", "/tmp"))
         status = "ok"
         try:
