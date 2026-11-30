@@ -22,6 +22,7 @@
         "https://chatgpt.com/*"
       ],
       "js": [
+        "execution.js",
         "content.js"
       ],
       "css": [

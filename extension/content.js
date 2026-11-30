@@ -40,11 +40,12 @@
       const reset=document.createElement("button");reset.type="button";reset.textContent="↻";reset.title="Reset current persistent REPL";reset.setAttribute("aria-label","Reset current persistent REPL");
       reset.addEventListener("click",async e=>{
         if(!e.isTrusted||run.disabled||reset.disabled||!eligible(block))return;
-        reset.disabled=true;run.disabled=true;
+        reset.disabled=true;run.disabled=true;const page=location.href;
         try{
           const target=await request({type:"target"});
           if(!target.persistent)throw Error("Persistent mode is unavailable");
-          if(!confirm("Reset "+target.label+" for this conversation? Interpreter state will be lost."))return;
+          if(!await MentorExecution.open({target,reset:true}))return;
+          if(location.href!==page||!eligible(block))throw Error("Conversation changed");
           await request({type:"reset",serverId:target.serverId,replId:target.replId,sessionId:target.sessionId});
           status.textContent="Session reset";
         }catch(e){status.textContent=e.message;}finally{reset.disabled=false;run.disabled=false;}
@@ -63,16 +64,20 @@
           if(!eligible(block)||!liveCode)throw Error("Code block unavailable");
           const source=block.closest('[data-chatgpt-copy-code]')?.getAttribute('data-chatgpt-copy-code') ?? liveCode.textContent;
           if(!source.trim())throw Error("Empty code block");
-          if(!confirm("Execute this code on "+target.label+(target.persistent?" (persistent session)":" (stateless)")+"?\n\n"+source))return;
+          const approval=await MentorExecution.open({target,source});
+          if(!approval)return;
+          if(location.href!==page||!eligible(block))throw Error("Conversation changed");
           status.textContent="Running…";
-          const {result,autoInsert,label}=await request({type:"execute",serverId:target.serverId,replId:target.replId,sessionId:target.sessionId,code:source});
-          const text="\n\nMentor result ("+label+", "+result.status+"):\n"+result.output+(result.sessionCreated?"\n[new session]":"")+(result.sessionLost?"\n[session lost; next execution starts fresh]":"")+(result.truncated?"\n[output truncated]":"");
+          const started=performance.now();
+          const {result,label}=await request({type:"execute",serverId:target.serverId,replId:target.replId,sessionId:target.sessionId,code:approval.code});
+          const durationMs=Math.round(performance.now()-started);
+          const text=MentorExecution.format({label,result,code:approval.code,durationMs,modified:approval.code!==source,language:({bash:"bash",python:"python",zsh:"zsh"})[target.replId]||""});
           status.textContent=result.status;
-          const output=document.createElement("details");const summary=document.createElement("summary");summary.textContent="REPL output";const body=document.createElement("pre");body.textContent=text;output.append(summary,body);
+          const output=document.createElement("details");const summary=document.createElement("summary");summary.textContent="Execution · "+result.status+" · "+durationMs+" ms";const body=document.createElement("pre");body.textContent=text;output.append(summary,body);
           const add=document.createElement("button");add.type="button";add.textContent="Insert result";
-          add.addEventListener("click",e=>{if(e.isTrusted&&location.href===page)status.textContent=insert(text)?"Inserted":"Composer unavailable";});
+          add.addEventListener("click",e=>{if(e.isTrusted&&location.href===page&&eligible(block))status.textContent=insert(text)?"Inserted":"Composer unavailable";});
           output.append(add);results.append(output);
-          if(autoInsert&&location.href===page&&bar.isConnected&&eligible(block))status.textContent=insert(text)?"Inserted":"Use Insert result";
+          if(approval.autoInsert&&location.href===page&&bar.isConnected&&eligible(block))status.textContent=insert(text)?"Inserted":"Use Insert result";
         }catch(e){status.textContent=String(e.message||e);}finally{run.disabled=false;}
       });
     }

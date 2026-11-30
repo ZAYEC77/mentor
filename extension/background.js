@@ -29,7 +29,7 @@ async function handle(m, sender) {
   try { while(true){const {done,value}=await reader.read(); if(done)break; size+=value.byteLength; if(size>262144)throw Error("Response too large"); raw+=decoder.decode(value,{stream:true});} raw+=decoder.decode(); } finally { await reader.cancel().catch(()=>{}); }
   const result=JSON.parse(raw);
   if(typeof result.output!=="string" || !["ok","error","timeout"].includes(result.status)) throw Error("Invalid REPL response");
-  return {...target, result:{status:result.status,output:result.output.slice(0,64000),sessionLost:!!result.session_lost,sessionCreated:!!result.session_created,truncated:!!result.truncated||result.output.length>64000}};
+  return {...target, result:{status:result.status,exitCode:Number.isInteger(result.exit_code)?result.exit_code:null,output:result.output.slice(0,64000),sessionLost:!!result.session_lost,sessionCreated:!!result.session_created,truncated:!!result.truncated||result.output.length>64000}};
 }
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{
   if(sender.id!==chrome.runtime.id || !sender.tab || sender.frameId!==0 || !sender.url?.startsWith("https://chatgpt.com/")) return;

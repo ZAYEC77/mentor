@@ -6,8 +6,8 @@ Manifest V3 extension for ChatGPT code blocks and user-selected remote execution
 
 1. Open chrome://extensions, enable Developer mode, then Load unpacked and choose the extension directory.
 2. Start a trusted compatible server. Open Mentor's popup, add its base URL, name and token, and grant its host permission.
-3. Select a discovered target. Reload ChatGPT. Click ▶ above a code block and confirm the displayed code and destination.
-4. Output appears below the block and is appended to the composer by default. Disable automatic insertion in the popup if desired. Mentor never sends the composer automatically.
+3. Select a discovered target. Reload ChatGPT. Click ▶ above a code block and review or edit the code in Mentor’s modal and explicitly approve the displayed destination. Ctrl/Cmd+Enter executes; Escape cancels.
+4. Execution records (actual approved code, combined output, status, exit code when available and client duration) appear below the block and are appended to the composer by default as Markdown with separate dynamically sized fences. The per-run checkbox overrides the default. Records below blocks are page-local and disappear on reload; no durable history is stored yet. Disable automatic insertion in the popup if desired. Mentor never sends the composer automatically.
 
 ## Reference server (Linux)
 
@@ -42,6 +42,7 @@ Status is ok, error or timeout. HTTP errors represent transport/request failures
     node --check extension/background.js
     node --check extension/content.js
     node --check extension/popup.js
+    node --test tests/execution.test.js
 
 Manual Chrome checks: dynamic code blocks, duplicate prevention, server selection, permission denial, expired token, timeout, existing composer text, navigation during execution, and disabled auto-insertion. ChatGPT DOM is not a stable public API; selectors and composer insertion require browser testing. No streaming, cancellation, durable storage or per-conversation target selection in this version. Test reset, state retention, session isolation, and timeouts before deploying.
 
