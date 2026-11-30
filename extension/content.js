@@ -1,8 +1,15 @@
 (() => {
   const controls=new WeakMap();
   async function request(message){const reply=await chrome.runtime.sendMessage(message); if(!reply||reply.error)throw Error(reply?.error||"No response");return reply.value;}
+  function findComposer(){
+    const candidates=[...document.querySelectorAll('[data-composer-markdown][contenteditable="true"][role="textbox"], #prompt-textarea[contenteditable="true"], textarea#prompt-textarea')].filter(el=>{
+      const rect=el.getBoundingClientRect();
+      return el.isConnected && !el.closest('[inert], [hidden], [aria-hidden="true"]') && rect.width>0 && rect.height>0 && getComputedStyle(el).visibility==="visible" && !el.disabled && !el.readOnly;
+    });
+    return candidates.find(el=>el===document.activeElement)||candidates.at(-1);
+  }
   function insert(text){
-    const editor=document.querySelector('#prompt-textarea[contenteditable="true"], textarea#prompt-textarea');
+    const editor=findComposer();
     if(!editor || !editor.isConnected) return false;
     editor.focus();
     if(editor instanceof HTMLTextAreaElement){editor.setSelectionRange(editor.value.length,editor.value.length);}
@@ -10,8 +17,15 @@
     return document.execCommand("insertText",false,text);
   }
   function scan(){
-    for(const pre of document.querySelectorAll("main pre")){
-      const code=pre.querySelector("code"); if(!code||controls.get(pre)?.isConnected)continue;
+    const blocks=[...document.querySelectorAll('main [data-code-block="true"], main pre')].filter(block=>!block.closest('.mentor-controls') && (block.matches('[data-code-block="true"]') || !block.closest('[data-code-block="true"]')));
+    for(const block of blocks){
+      const toolbar=block.querySelector('[data-code-block-controls]');
+      const code=block.querySelector('[data-code-block-source] code, pre code') || (block.matches('pre')?block.querySelector('code'):null);
+      if(!code)continue;
+      const existing=controls.get(block);
+      if(existing?.bar.isConnected && existing.toolbar===toolbar)continue;
+      existing?.bar.remove();
+      existing?.results.remove();
       const bar=document.createElement("div");bar.className="mentor-controls";
       const run=document.createElement("button");run.type="button";run.textContent="▶";run.title="Run with Mentor";run.setAttribute("aria-label","Run code with Mentor");
       const status=document.createElement("span");status.setAttribute("role","status");
@@ -27,13 +41,19 @@
           status.textContent="Session reset";
         }catch(e){status.textContent=e.message;}finally{reset.disabled=false;run.disabled=false;}
       });
-      bar.append(run,reset,status);pre.before(bar);controls.set(pre,bar);
+      const results=document.createElement("div");results.className="mentor-controls mentor-results";
+      bar.append(run,reset,status);
+      if(toolbar)toolbar.append(bar);else block.before(bar);
+      block.after(results);
+      controls.set(block,{bar,toolbar,results});
       run.addEventListener("click",async event=>{
         if(!event.isTrusted||run.disabled)return;
         run.disabled=true;const page=location.href;
         try {
           const target=await request({type:"target"});
-          const source=code.textContent;
+          const liveCode=block.querySelector('[data-code-block-source] code, pre code') || (block.matches('pre')?block.querySelector('code'):null);
+          if(!block.isConnected||!liveCode)throw Error("Code block unavailable");
+          const source=block.closest('[data-chatgpt-copy-code]')?.getAttribute('data-chatgpt-copy-code') ?? liveCode.textContent;
           if(!source.trim())throw Error("Empty code block");
           if(!confirm("Execute this code on "+target.label+(target.persistent?" (persistent session)":" (stateless)")+"?\n\n"+source))return;
           status.textContent="Running…";
@@ -43,8 +63,8 @@
           const output=document.createElement("details");const summary=document.createElement("summary");summary.textContent="REPL output";const body=document.createElement("pre");body.textContent=text;output.append(summary,body);
           const add=document.createElement("button");add.type="button";add.textContent="Insert result";
           add.addEventListener("click",e=>{if(e.isTrusted&&location.href===page)status.textContent=insert(text)?"Inserted":"Composer unavailable";});
-          output.append(add);bar.append(output);
-          if(autoInsert&&location.href===page&&bar.isConnected)status.textContent=insert(text)?"Inserted":"Use Insert result";
+          output.append(add);results.append(output);
+          if(autoInsert&&location.href===page&&bar.isConnected&&block.isConnected)status.textContent=insert(text)?"Inserted":"Use Insert result";
         }catch(e){status.textContent=String(e.message||e);}finally{run.disabled=false;}
       });
     }

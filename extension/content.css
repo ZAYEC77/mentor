@@ -1,1 +1,3 @@
 .mentor-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font:inherit;color:inherit}.mentor-controls button{border:1px solid currentColor;border-radius:6px;padding:3px 8px;cursor:pointer;background:transparent;color:inherit}.mentor-controls button:disabled{opacity:.5;cursor:wait}.mentor-controls details{width:100%}.mentor-controls pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}
+
+.mentor-results:empty{display:none}.mentor-results{margin-block:4px}.mentor-controls button[aria-label]{min-width:28px;min-height:28px}
