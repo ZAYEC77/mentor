@@ -16,12 +16,20 @@
     else {const range=document.createRange();range.selectNodeContents(editor);range.collapse(false);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);}
     return document.execCommand("insertText",false,text);
   }
+  // Only decorate submitted messages, never the composer or an inline editor.
+  const messageSelector='[data-message-author-role]';
+  const editorSelector='[contenteditable]:not([contenteditable="false"]), [data-composer-markdown], #prompt-textarea, textarea, [role="textbox"], form';
+  function eligible(block){
+    return block.isConnected && !!block.closest(messageSelector) &&
+      !block.closest(editorSelector) && !block.closest('.mentor-controls') &&
+      (block.matches('[data-code-block="true"]') || !block.closest('[data-code-block="true"]'));
+  }
   function scan(){
-    const blocks=[...document.querySelectorAll('main [data-code-block="true"], main pre')].filter(block=>!block.closest('.mentor-controls') && (block.matches('[data-code-block="true"]') || !block.closest('[data-code-block="true"]')));
+    const blocks=[...document.querySelectorAll('main [data-code-block="true"], main pre')].filter(eligible);
     for(const block of blocks){
       const toolbar=block.querySelector('[data-code-block-controls]');
       const code=block.querySelector('[data-code-block-source] code, pre code') || (block.matches('pre')?block.querySelector('code'):null);
-      if(!code)continue;
+      if(!code || (toolbar && toolbar.closest(editorSelector)))continue;
       const existing=controls.get(block);
       if(existing?.bar.isConnected && existing.toolbar===toolbar)continue;
       existing?.bar.remove();
@@ -31,7 +39,7 @@
       const status=document.createElement("span");status.setAttribute("role","status");
       const reset=document.createElement("button");reset.type="button";reset.textContent="↻";reset.title="Reset current persistent REPL";reset.setAttribute("aria-label","Reset current persistent REPL");
       reset.addEventListener("click",async e=>{
-        if(!e.isTrusted||run.disabled||reset.disabled)return;
+        if(!e.isTrusted||run.disabled||reset.disabled||!eligible(block))return;
         reset.disabled=true;run.disabled=true;
         try{
           const target=await request({type:"target"});
@@ -47,12 +55,12 @@
       block.after(results);
       controls.set(block,{bar,toolbar,results});
       run.addEventListener("click",async event=>{
-        if(!event.isTrusted||run.disabled)return;
+        if(!event.isTrusted||run.disabled||!eligible(block))return;
         run.disabled=true;const page=location.href;
         try {
           const target=await request({type:"target"});
           const liveCode=block.querySelector('[data-code-block-source] code, pre code') || (block.matches('pre')?block.querySelector('code'):null);
-          if(!block.isConnected||!liveCode)throw Error("Code block unavailable");
+          if(!eligible(block)||!liveCode)throw Error("Code block unavailable");
           const source=block.closest('[data-chatgpt-copy-code]')?.getAttribute('data-chatgpt-copy-code') ?? liveCode.textContent;
           if(!source.trim())throw Error("Empty code block");
           if(!confirm("Execute this code on "+target.label+(target.persistent?" (persistent session)":" (stateless)")+"?\n\n"+source))return;
@@ -64,7 +72,7 @@
           const add=document.createElement("button");add.type="button";add.textContent="Insert result";
           add.addEventListener("click",e=>{if(e.isTrusted&&location.href===page)status.textContent=insert(text)?"Inserted":"Composer unavailable";});
           output.append(add);results.append(output);
-          if(autoInsert&&location.href===page&&bar.isConnected&&block.isConnected)status.textContent=insert(text)?"Inserted":"Use Insert result";
+          if(autoInsert&&location.href===page&&bar.isConnected&&eligible(block))status.textContent=insert(text)?"Inserted":"Use Insert result";
         }catch(e){status.textContent=String(e.message||e);}finally{run.disabled=false;}
       });
     }

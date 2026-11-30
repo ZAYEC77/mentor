@@ -10,3 +10,7 @@ Verified against a user-provided rendered HTML snapshot (2026-11-30), without st
 - Legacy pre/code and prompt-textarea fallbacks are retained. Mentor's own outputs are excluded.
 
 Manual verification still required: load the extension in Chrome, verify toolbar layout, multiline output insertion into ProseMirror with an existing draft, conversation navigation, and virtualized turns. Snapshot verification does not prove actual editing behavior.
+
+## Composer regression
+
+Only code blocks under a submitted message (`[data-message-author-role]`) are eligible. Editable ancestors, composer markers, forms and Mentor output are excluded. Verify that typing triple backticks or pasting a fenced code block into a new draft or editing an existing message never inserts Mentor controls. After sending, verify controls appear once in the rendered message and that subsequent mutations do not duplicate them. Reload the page after updating the extension; remove any existing corrupted draft text manually.
