@@ -1,30 +1,38 @@
 const ready = chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
-async function handle(m) {
+async function handle(m, sender) {
   await ready;
-  const {servers=[], selected=null, autoInsert=true} = await chrome.storage.local.get(["servers","selected","autoInsert"]);
+  const {servers=[], selected=null, autoInsert=true, sessionMode=true, sessionEpoch=0, sessionSalt=""} = await chrome.storage.local.get(["servers","selected","autoInsert","sessionMode","sessionEpoch","sessionSalt"]);
   const server = servers.find(s => s.id === selected?.serverId);
   const repl = server?.repls.find(r => r.id === selected?.replId);
   if (!server || !repl) throw Error("Choose a REPL in the Mentor popup first.");
-  const target = {serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
+  const conversation = new URL(sender.url).pathname.match(/\/c\/([^/]+)/)?.[1];
+  const scope = conversation ? "chat:"+conversation : "tab:"+sender.tab.id;
+  const persistent = sessionMode && repl.persistent === true;
+  if (persistent && !sessionSalt) throw Error("Open Mentor popup to initialize sessions.");
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([sessionSalt,server.id,repl.id,scope,sessionEpoch])));
+  const sessionId = persistent ? Array.from(new Uint8Array(bytes), b=>b.toString(16).padStart(2,"0")).join("") : null;
+  const target = {sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
   if (m.type === "target") return target;
-  if (m.type !== "execute" || m.serverId !== server.id || m.replId !== repl.id) throw Error("Target changed; try again.");
-  if (typeof m.code !== "string" || !m.code.trim() || m.code.length > 65536) throw Error("Invalid or oversized code.");
+  if (!["execute","reset"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId) throw Error("Target changed; try again.");
+  if (m.type === "reset" && !persistent) throw Error("No persistent session");
+  if (m.type === "execute" && (typeof m.code !== "string" || !m.code.trim() || m.code.length > 65536)) throw Error("Invalid or oversized code.");
   const url = new URL(server.url);
   if (!["http:","https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error("Invalid server URL.");
-  const response = await fetch(server.url.replace(/\/$/,"")+"/v1/execute", {
+  const response = await fetch(server.url.replace(/\/$/,"")+(m.type==="reset"?"/v1/sessions/reset":"/v1/execute"), {
     method:"POST", headers:{"Content-Type":"application/json","Authorization":"Bearer "+server.token},
-    body:JSON.stringify({repl_id:repl.id,code:m.code}), redirect:"error", credentials:"omit",
+    body:JSON.stringify({repl_id:repl.id,code:m.code,...(persistent?{session_id:sessionId}:{})}), redirect:"error", credentials:"omit",
     signal:AbortSignal.timeout(25000)
   });
   if (!response.ok) throw Error("REPL server HTTP "+response.status);
+  if (m.type==="reset") return target;
   const reader = response.body.getReader(); let size=0; const decoder=new TextDecoder(); let raw="";
   try { while(true){const {done,value}=await reader.read(); if(done)break; size+=value.byteLength; if(size>262144)throw Error("Response too large"); raw+=decoder.decode(value,{stream:true});} raw+=decoder.decode(); } finally { await reader.cancel().catch(()=>{}); }
   const result=JSON.parse(raw);
   if(typeof result.output!=="string" || !["ok","error","timeout"].includes(result.status)) throw Error("Invalid REPL response");
-  return {...target, result:{status:result.status,output:result.output.slice(0,64000),truncated:!!result.truncated||result.output.length>64000}};
+  return {...target, result:{status:result.status,output:result.output.slice(0,64000),sessionLost:!!result.session_lost,sessionCreated:!!result.session_created,truncated:!!result.truncated||result.output.length>64000}};
 }
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{
   if(sender.id!==chrome.runtime.id || !sender.tab || sender.frameId!==0 || !sender.url?.startsWith("https://chatgpt.com/")) return;
-  handle(m).then(value=>reply({value}),e=>reply({error:String(e.message||e)})); return true;
+  handle(m,sender).then(value=>reply({value}),e=>reply({error:String(e.message||e)})); return true;
 });
 

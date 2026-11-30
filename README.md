@@ -11,7 +11,7 @@ Manifest V3 extension for ChatGPT code blocks and user-selected remote execution
 
 ## Reference server (Linux)
 
-The bundled server is a **stateless runner**, not a persistent interactive terminal. Bash and Python execute independently per request. Persistent REPL implementations can implement the same protocol. There is no SSH dependency.
+The bundled server supports persistent Bash and Python processes. Python variables/imports and Bash variables/functions/cwd survive successive executions. Sessions are in memory, not durable across server restarts. Interactive stdin, terminal applications and background jobs are not supported. There is no SSH dependency.
 
 Run only in a dedicated disposable sandbox; arbitrary code execution is the purpose of this service. Do not expose it to the public internet or mount host directories, credentials, or Docker sockets. Prefer TLS even inside a VPN. Example local deployment:
 
@@ -19,14 +19,14 @@ Run only in a dedicated disposable sandbox; arbitrary code execution is the purp
     export MENTOR_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
     docker run --rm --name mentor --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 256m --cpus 1 -e MENTOR_TOKEN -p 127.0.0.1:8080:8080 mentor-runner
 
-For remote access bind the published port to a trusted VPN address or use a TLS reverse proxy. Restrict inbound traffic to authorized clients and block unwanted container egress. The token grants arbitrary execution inside the runner. Treat it as a secret. Container isolation is not a hardened multi-tenant security boundary. Output is capped on return; the tmpfs limits temporary file growth. The runner serializes jobs and times out after 15 seconds.
+For remote access bind the published port to a trusted VPN address or use a TLS reverse proxy. Restrict inbound traffic to authorized clients and block unwanted container egress. The token grants arbitrary execution inside the runner. Treat it as a secret. Container isolation is not a hardened multi-tenant security boundary. Output is capped on return; the tmpfs limits temporary file growth. The runner limits persistent sessions to eight, expires idle sessions after 30 minutes, serializes commands within a session (busy requests return 409), and times out after 15 seconds. Timeout or interpreter termination destroys the session. Sessions are logical state separation, not security isolation; all code shares the container and filesystem.
 
 ## Protocol v1
 
-Both endpoints require Authorization: Bearer TOKEN. No cookies, private ChatGPT APIs, or ChatGPT credentials are used. HTTPS is recommended. The extension makes requests from its service worker; configured tokens are stored locally and inaccessible to content scripts.
+All endpoints require Authorization: Bearer TOKEN. No cookies, private ChatGPT APIs, or ChatGPT credentials are used. HTTPS is recommended. The extension makes requests from its service worker; configured tokens are stored locally and inaccessible to content scripts.
 
 GET /v1/repls returns:
-    {"repls":[{"id":"python","name":"Python"}]}
+    {"repls":[{"id":"python","name":"Python","persistent":true}]}
 
 POST /v1/execute accepts JSON:
     {"repl_id":"python","code":"print(2 + 2)"}
@@ -34,7 +34,7 @@ POST /v1/execute accepts JSON:
 Response HTTP 200:
     {"status":"ok","output":"4\n","truncated":false,"exit_code":0}
 
-Status is ok, error or timeout. HTTP errors represent transport/request failures. Return combined output as plain text, not HTML. Implementations may maintain REPL state per target; the client does not assume an interpreter type. Respond within 25 seconds; the client does not retry execution automatically. Multiple servers and targets are supported; selection is global to the extension. Remove and re-add a server to refresh discovery.
+Status is ok, error or timeout. HTTP errors represent transport/request failures. Return combined output as plain text, not HTML. Omit session_id for legacy stateless execution. For persistent targets, send a 64-character lowercase hexadecimal session_id in POST /v1/execute. The server creates the session on first use; session_created and session_lost flags report lifecycle changes. POST /v1/sessions/reset with {"session_id":"..."} destroys that session, returning {"status":"ok"}. Reset is idempotent. The extension derives an opaque session ID from a local random salt, server, target and conversation ID (tab ID fallback for unsaved chats). Existing servers without persistent:true remain stateless; remove/re-add to refresh capabilities. The popup toggles persistent mode and the reset icon resets the active conversation session. Unsaved chats transitioning to a saved ID start a new session. Respond within 25 seconds; the client does not retry execution automatically. Multiple servers and targets are supported; selection is global to the extension. Remove and re-add a server to refresh discovery.
 
 ## Verification
 
@@ -43,5 +43,5 @@ Status is ok, error or timeout. HTTP errors represent transport/request failures
     node --check extension/content.js
     node --check extension/popup.js
 
-Manual Chrome checks: dynamic code blocks, duplicate prevention, server selection, permission denial, expired token, timeout, existing composer text, navigation during execution, and disabled auto-insertion. ChatGPT DOM is not a stable public API; selectors and composer insertion require browser testing. No persistent REPL, streaming, cancellation, or per-conversation target selection in this first version.
+Manual Chrome checks: dynamic code blocks, duplicate prevention, server selection, permission denial, expired token, timeout, existing composer text, navigation during execution, and disabled auto-insertion. ChatGPT DOM is not a stable public API; selectors and composer insertion require browser testing. No streaming, cancellation, durable storage or per-conversation target selection in this version. Test reset, state retention, session isolation, and timeouts before deploying.
 

@@ -1,4 +1,4 @@
-"""Reference non-persistent runner. Deploy only in a dedicated sandbox."""
+"""Reference runner with optional persistent sessions. Deploy only in a dedicated sandbox."""
 import hmac
 import json
 import os
@@ -7,6 +7,10 @@ import subprocess
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from sessions import SessionStore
+
+SESSIONS = SessionStore()
 
 TOKEN = os.environ.get("MENTOR_TOKEN", "")
 TARGETS = {"bash": ("Bash (isolated invocation)", ["bash", "--noprofile", "--norc", "-c"]),
@@ -60,21 +64,36 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(): return
         if self.path != "/v1/repls":
             return self.send_json(404, {"error": "Not found"})
-        self.send_json(200, {"repls": [{"id": key, "name": value[0]} for key, value in TARGETS.items()]})
+        self.send_json(200, {"repls": [{"id": key, "name": key.capitalize(), "persistent": True} for key, value in TARGETS.items()]})
 
     def do_POST(self):
         if not self.authorized(): return
-        if self.path != "/v1/execute":
+        if self.path not in ("/v1/execute", "/v1/sessions/reset"):
             return self.send_json(404, {"error": "Not found"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 400000: raise ValueError()
             data = json.loads(self.rfile.read(size))
+            if self.path == "/v1/sessions/reset":
+                SESSIONS.reset(data["session_id"])
+                return self.send_json(200, {"status": "ok"})
             target, code = data["repl_id"], data["code"]
             if target not in TARGETS or not isinstance(code, str) or not code.strip() or len(code) > 65536 or "\x00" in code:
                 raise ValueError()
+        except RuntimeError as exc:
+            return self.send_json(409, {"error": str(exc)})
         except (ValueError, KeyError, TypeError):
             return self.send_json(400, {"error": "Invalid request"})
+        if "session_id" in data:
+            try:
+                result = SESSIONS.run(target, data["session_id"], code)
+            except ValueError:
+                return self.send_json(400, {"error": "Invalid session"})
+            except RuntimeError as exc:
+                return self.send_json(409, {"error": str(exc)})
+            except OSError:
+                return self.send_json(500, {"error": "Session execution failed"})
+            return self.send_json(200, result)
         if not LOCK.acquire(blocking=False):
             return self.send_json(409, {"error": "Runner busy"})
         try:
@@ -90,5 +109,6 @@ if __name__ == "__main__":
         raise SystemExit("Set MENTOR_TOKEN to a random secret of at least 32 characters")
     if os.getuid() == 0:
         raise SystemExit("Do not run Mentor as root")
+    threading.Thread(target=SESSIONS.maintain, daemon=True).start()
     ThreadingHTTPServer((os.environ.get("MENTOR_BIND", "127.0.0.1"), int(os.environ.get("MENTOR_PORT", "8080"))), Handler).serve_forever()
 

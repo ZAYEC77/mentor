@@ -1,0 +1,187 @@
+"""Bounded, in-memory interpreter sessions for a trusted single-user runner."""
+import base64
+import os
+import re
+import secrets
+import selectors
+import signal
+import subprocess
+import threading
+import time
+
+MAX_SESSIONS = 8
+IDLE_SECONDS = 1800
+TIMEOUT = 15
+LIMIT = 65536
+SESSION_ID = re.compile(r"[a-f0-9]{64}")
+
+PYTHON_WORKER = r"""
+import ast, base64, sys, traceback
+scope = {"__name__": "__main__"}
+for line in sys.stdin:
+    marker, encoded = line.strip().split(" ", 1)
+    status = 0
+    try:
+        source = base64.b64decode(encoded).decode()
+        tree = ast.parse(source, mode="exec")
+        if tree.body and isinstance(tree.body[-1], ast.Expr):
+            tail = tree.body.pop()
+            exec(compile(tree, "<mentor>", "exec"), scope)
+            value = eval(compile(ast.Expression(tail.value), "<mentor>", "eval"), scope)
+            if value is not None:
+                print(repr(value))
+        else:
+            exec(compile(tree, "<mentor>", "exec"), scope)
+    except BaseException:
+        traceback.print_exc()
+        status = 1
+    sys.stdout.flush()
+    sys.stderr.flush()
+    print("\n" + marker + ":" + str(status), flush=True)
+"""
+
+class Session:
+    def __init__(self, target):
+        self.target = target
+        self.last_used = time.monotonic()
+        self.lock = threading.Lock()
+        args = (["python3", "-I", "-u", "-c", PYTHON_WORKER] if target == "python"
+                else ["bash", "--noprofile", "--norc"])
+        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, start_new_session=True,
+                                     env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+                                     cwd=os.environ.get("MENTOR_WORKDIR", "/tmp"), bufsize=0)
+
+    def close(self):
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.proc.wait()
+        self.proc.stdin.close()
+        self.proc.stdout.close()
+
+    def run(self, code):
+        marker = "MENTOR_" + secrets.token_hex(24)
+        encoded = base64.b64encode(code.encode()).decode()
+        if self.target == "python":
+            command = marker + " " + encoded + "\n"
+        else:
+            # Decode into a variable and eval in the current shell, not a subshell.
+            command = ("__mentor_source=$(printf %s '" + encoded + "' | base64 -d; printf .); "
+                       "eval \"${__mentor_source%.}\"; "
+                       "printf '\\n" + marker + ":%s\\n' \"$?\"\n")
+        payload = memoryview(command.encode())
+        pattern = re.compile(rb"\n" + marker.encode() + rb":([0-9]+)\n")
+        output = bytearray()
+        pending = b""
+        truncated = False
+        deadline = time.monotonic() + TIMEOUT
+        def append(data):
+            nonlocal truncated
+            remaining = LIMIT - len(output)
+            output.extend(data[:remaining])
+            truncated |= len(data) > remaining
+        with selectors.DefaultSelector() as selector:
+            os.set_blocking(self.proc.stdin.fileno(), False)
+            selector.register(self.proc.stdin, selectors.EVENT_WRITE)
+            selector.register(self.proc.stdout, selectors.EVENT_READ)
+            while time.monotonic() < deadline:
+                for key, _ in selector.select(max(0, deadline - time.monotonic())):
+                    if key.fileobj is self.proc.stdin:
+                        try:
+                            payload = payload[os.write(key.fd, payload):]
+                        except (BrokenPipeError, BlockingIOError):
+                            if self.proc.poll() is not None:
+                                return self.result(output, truncated, "error", None, True)
+                            continue
+                        if not payload:
+                            selector.unregister(key.fileobj)
+                        continue
+                    chunk = os.read(key.fd, 8192)
+                    if not chunk:
+                        append(pending)
+                        return self.result(output, truncated, "error", self.proc.poll(), True)
+                    pending += chunk
+                    match = pattern.search(pending)
+                    if match:
+                        append(pending[:match.start()])
+                        status = int(match.group(1))
+                        return self.result(output, truncated, "ok" if status == 0 else "error", status, False)
+                    if len(pending) > 256:
+                        append(pending[:-256])
+                        pending = pending[-256:]
+        append(pending)
+        return self.result(output, truncated, "timeout", None, True)
+
+    @staticmethod
+    def result(output, truncated, status, exit_code, lost):
+        return {"output": output.decode("utf-8", "replace"), "truncated": truncated,
+                "status": status, "exit_code": exit_code, "session_lost": lost}
+
+class SessionStore:
+    def __init__(self):
+        self.items = {}
+        self.lock = threading.Lock()
+
+    def reap(self):
+        with self.lock:
+            for key, session in list(self.items.items()):
+                if time.monotonic() - session.last_used > IDLE_SECONDS and session.lock.acquire(False):
+                    try:
+                        self.items.pop(key)
+                        session.close()
+                    finally:
+                        session.lock.release()
+
+    def run(self, target, key, code):
+        if not isinstance(key, str) or not SESSION_ID.fullmatch(key):
+            raise ValueError("Invalid session ID")
+        self.reap()
+        with self.lock:
+            session = self.items.get(key)
+            created = session is None
+            if created:
+                if len(self.items) >= MAX_SESSIONS:
+                    raise RuntimeError("Session limit reached; reset an unused session")
+                session = self.items[key] = Session(target)
+            if session.target != target:
+                raise ValueError("Session target mismatch")
+            if not session.lock.acquire(False):
+                raise RuntimeError("Session busy")
+        try:
+            result = session.run(code)
+            result["session_created"] = created
+            if result["session_lost"]:
+                with self.lock:
+                    self.items.pop(key, None)
+                session.close()
+            return result
+        except BaseException:
+            with self.lock:
+                self.items.pop(key, None)
+            session.close()
+            raise
+        finally:
+            session.last_used = time.monotonic()
+            session.lock.release()
+
+    def reset(self, key):
+        if not isinstance(key, str) or not SESSION_ID.fullmatch(key):
+            raise ValueError("Invalid session ID")
+        with self.lock:
+            session = self.items.get(key)
+            if not session:
+                return
+            if not session.lock.acquire(False):
+                raise RuntimeError("Session busy")
+            try:
+                self.items.pop(key)
+                session.close()
+            finally:
+                session.lock.release()
+
+    def maintain(self):
+        while True:
+            time.sleep(30)
+            self.reap()
