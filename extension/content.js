@@ -1,0 +1,74 @@
+(() => {
+  const controls=new WeakMap();
+  async function request(message){const reply=await chrome.runtime.sendMessage(message); if(!reply||reply.error)throw Error(reply?.error||"No response");return reply.value;}
+  function findComposer(){
+    const candidates=[...document.querySelectorAll('[data-composer-markdown][contenteditable="true"][role="textbox"], #prompt-textarea[contenteditable="true"], textarea#prompt-textarea')].filter(el=>{
+      const rect=el.getBoundingClientRect();
+      return el.isConnected && !el.closest('[inert], [hidden], [aria-hidden="true"]') && rect.width>0 && rect.height>0 && getComputedStyle(el).visibility==="visible" && !el.disabled && !el.readOnly;
+    });
+    return candidates.find(el=>el===document.activeElement)||candidates.at(-1);
+  }
+  function insert(text){
+    const editor=findComposer();
+    if(!editor || !editor.isConnected) return false;
+    editor.focus();
+    if(editor instanceof HTMLTextAreaElement){editor.setSelectionRange(editor.value.length,editor.value.length);}
+    else {const range=document.createRange();range.selectNodeContents(editor);range.collapse(false);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);}
+    return document.execCommand("insertText",false,text);
+  }
+  function scan(){
+    const blocks=[...document.querySelectorAll('main [data-code-block="true"], main pre')].filter(block=>!block.closest('.mentor-controls') && (block.matches('[data-code-block="true"]') || !block.closest('[data-code-block="true"]')));
+    for(const block of blocks){
+      const toolbar=block.querySelector('[data-code-block-controls]');
+      const code=block.querySelector('[data-code-block-source] code, pre code') || (block.matches('pre')?block.querySelector('code'):null);
+      if(!code)continue;
+      const existing=controls.get(block);
+      if(existing?.bar.isConnected && existing.toolbar===toolbar)continue;
+      existing?.bar.remove();
+      existing?.results.remove();
+      const bar=document.createElement("div");bar.className="mentor-controls";
+      const run=document.createElement("button");run.type="button";run.textContent="▶";run.title="Run with Mentor";run.setAttribute("aria-label","Run code with Mentor");
+      const status=document.createElement("span");status.setAttribute("role","status");
+      const reset=document.createElement("button");reset.type="button";reset.textContent="↻";reset.title="Reset current persistent REPL";reset.setAttribute("aria-label","Reset current persistent REPL");
+      reset.addEventListener("click",async e=>{
+        if(!e.isTrusted||run.disabled||reset.disabled)return;
+        reset.disabled=true;run.disabled=true;
+        try{
+          const target=await request({type:"target"});
+          if(!target.persistent)throw Error("Persistent mode is unavailable");
+          if(!confirm("Reset "+target.label+" for this conversation? Interpreter state will be lost."))return;
+          await request({type:"reset",serverId:target.serverId,replId:target.replId,sessionId:target.sessionId});
+          status.textContent="Session reset";
+        }catch(e){status.textContent=e.message;}finally{reset.disabled=false;run.disabled=false;}
+      });
+      const results=document.createElement("div");results.className="mentor-controls mentor-results";
+      bar.append(run,reset,status);
+      if(toolbar)toolbar.append(bar);else block.before(bar);
+      block.after(results);
+      controls.set(block,{bar,toolbar,results});
+      run.addEventListener("click",async event=>{
+        if(!event.isTrusted||run.disabled)return;
+        run.disabled=true;const page=location.href;
+        try {
+          const target=await request({type:"target"});
+          const liveCode=block.querySelector('[data-code-block-source] code, pre code') || (block.matches('pre')?block.querySelector('code'):null);
+          if(!block.isConnected||!liveCode)throw Error("Code block unavailable");
+          const source=block.closest('[data-chatgpt-copy-code]')?.getAttribute('data-chatgpt-copy-code') ?? liveCode.textContent;
+          if(!source.trim())throw Error("Empty code block");
+          if(!confirm("Execute this code on "+target.label+(target.persistent?" (persistent session)":" (stateless)")+"?\n\n"+source))return;
+          status.textContent="Running…";
+          const {result,autoInsert,label}=await request({type:"execute",serverId:target.serverId,replId:target.replId,sessionId:target.sessionId,code:source});
+          const text="\n\nMentor result ("+label+", "+result.status+"):\n"+result.output+(result.sessionCreated?"\n[new session]":"")+(result.sessionLost?"\n[session lost; next execution starts fresh]":"")+(result.truncated?"\n[output truncated]":"");
+          status.textContent=result.status;
+          const output=document.createElement("details");const summary=document.createElement("summary");summary.textContent="REPL output";const body=document.createElement("pre");body.textContent=text;output.append(summary,body);
+          const add=document.createElement("button");add.type="button";add.textContent="Insert result";
+          add.addEventListener("click",e=>{if(e.isTrusted&&location.href===page)status.textContent=insert(text)?"Inserted":"Composer unavailable";});
+          output.append(add);results.append(output);
+          if(autoInsert&&location.href===page&&bar.isConnected&&block.isConnected)status.textContent=insert(text)?"Inserted":"Use Insert result";
+        }catch(e){status.textContent=String(e.message||e);}finally{run.disabled=false;}
+      });
+    }
+  }
+  let scheduled=false;new MutationObserver(()=>{if(!scheduled){scheduled=true;requestAnimationFrame(()=>{scheduled=false;scan();});}}).observe(document.body,{childList:true,subtree:true});scan();
+})();
+
