@@ -52,11 +52,12 @@ async function refresh(){
   if(preferred&&localSessions.has(preferred)){$("repl").value=localSessions.get(preferred);selected=preferred;preferred=null;}
   updateOptions();
   const id=selected;
-  const jobs=executions.filter(j=>j.session_id===id&&j.repl_id===$("repl").value).sort((a,b)=>a.started_at-b.started_at);
-  active=jobs.find(j=>j.status==="running")?.execution_id||null;
+  const repl=$("repl").value;
+  const jobs=executions.filter(j=>j.session_id===id&&j.repl_id===repl).sort((a,b)=>a.started_at-b.started_at);
+  if(!busy)active=jobs.find(j=>j.status==="running")?.execution_id||null;
   // Load bounded snapshots for the most recent commands, including active output.
   const snapshots=await Promise.all(jobs.slice(-20).map(j=>api("executions/"+j.execution_id).catch(()=>j)));
-  if(g!==generation||id!==selected)return;
+  if(g!==generation||id!==selected||repl!==$("repl").value)return;
   render(snapshots);status("Connected");updateOptions();
  }catch(e){if(g===generation)status(e.message+" · reconnecting");}
  finally{refreshing=false;}
