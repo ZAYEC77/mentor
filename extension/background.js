@@ -11,9 +11,11 @@ async function handle(m, sender) {
   if (persistent && !sessionSalt) throw Error("Open Mentor popup to initialize sessions.");
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([sessionSalt,server.id,repl.id,scope,sessionEpoch])));
   const sessionId = persistent ? Array.from(new Uint8Array(bytes), b=>b.toString(16).padStart(2,"0")).join("") : null;
-  const target = {sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
+  const configBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([server.url,server.name,repl.name,persistent])));
+  const targetVersion = Array.from(new Uint8Array(configBytes), b=>b.toString(16).padStart(2,"0")).join("");
+  const target = {targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
   if (m.type === "target") return target;
-  if (!["execute","reset"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId) throw Error("Target changed; try again.");
+  if (!["execute","reset"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId || m.targetVersion !== targetVersion) throw Error("Target changed; try again.");
   if (m.type === "reset" && !persistent) throw Error("No persistent session");
   if (m.type === "execute" && (typeof m.code !== "string" || !m.code.trim() || m.code.length > 65536)) throw Error("Invalid or oversized code.");
   const url = new URL(server.url);
@@ -29,7 +31,7 @@ async function handle(m, sender) {
   try { while(true){const {done,value}=await reader.read(); if(done)break; size+=value.byteLength; if(size>262144)throw Error("Response too large"); raw+=decoder.decode(value,{stream:true});} raw+=decoder.decode(); } finally { await reader.cancel().catch(()=>{}); }
   const result=JSON.parse(raw);
   if(typeof result.output!=="string" || !["ok","error","timeout"].includes(result.status)) throw Error("Invalid REPL response");
-  return {...target, result:{status:result.status,output:result.output.slice(0,64000),sessionLost:!!result.session_lost,sessionCreated:!!result.session_created,truncated:!!result.truncated||result.output.length>64000}};
+  return {...target, result:{status:result.status,exitCode:Number.isInteger(result.exit_code)?result.exit_code:null,output:result.output.slice(0,64000),sessionLost:!!result.session_lost,sessionCreated:!!result.session_created,truncated:!!result.truncated||result.output.length>64000}};
 }
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{
   if(sender.id!==chrome.runtime.id || !sender.tab || sender.frameId!==0 || !sender.url?.startsWith("https://chatgpt.com/")) return;
