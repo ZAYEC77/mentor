@@ -3,13 +3,14 @@ const MentorSidebar = (() => {
   const records = [];
   let host, shadow, panel, list, selected, timer, refreshing=false, serial=0, busy=false, editor, runButton, targetInfo, notice, cwdButton, cwdInfo, targetSelect, changeButton, connectionInfo, connected=false, selecting=false, targetSignature='';
   const cwdBySession=new Map();
+  let metadata=null;
   const pending=new Set();
   async function request(message){const reply=await chrome.runtime.sendMessage(message);if(!reply||reply.error)throw Error(reply?.error||"No response");return reply.value;}
   const identity=t=>({serverId:t.serverId,replId:t.replId,sessionId:t.sessionId,targetVersion:t.targetVersion});
   const el = (tag, text) => { const node = document.createElement(tag); if(text !== undefined) node.textContent = text; return node; };
   const key = target => JSON.stringify([target.serverId,target.replId,target.sessionId]);
   function begin({target,code,page}) {
-    cwdBySession.delete(key(target));
+    cwdBySession.delete(key(target));if(selected&&key(selected)===key(target))metadata=null;
     const record = {localId:++serial,inline:true,target:{label:target.label,serverId:target.serverId,replId:target.replId,sessionId:target.sessionId},code,page,started:Date.now(),status:"Pending response"};
     records.unshift(record);
     const completed = records.filter(r=>r.durationMs !== undefined);
@@ -25,7 +26,7 @@ const MentorSidebar = (() => {
     record.durationMs = durationMs;
     record.output = String(result.output ?? "").slice(0,64000);
     record.sessionLost = !!result.sessionLost;
-    if(result.sessionLost||result.unconfirmed||!record.recovered)cwdBySession.delete(key(record.target));
+    if(result.sessionLost||result.unconfirmed||!record.recovered){cwdBySession.delete(key(record.target));if(selected&&key(selected)===key(record.target))metadata=null;}
     render();
   }
   function render() {
@@ -38,7 +39,10 @@ const MentorSidebar = (() => {
     changeButton.disabled=busy||!selected?.persistent;
     runButton.disabled=busy||!selected;
     cwdButton.disabled=busy||!selected?.persistent;
-    cwdInfo.textContent=selected?(cwdBySession.get(key(selected))||"CWD unknown — check directory"):"CWD unavailable";
+    cwdInfo.textContent=selected?(metadata?.cwd||cwdBySession.get(key(selected))||"CWD unavailable"):"CWD unavailable";
+    targetInfo.title=selected?.sessionId||"Stateless";
+    if(metadata)connectionInfo.textContent+=(metadata.pid?" · PID "+metadata.pid:"")+" · "+metadata.status.replace("_"," ");
+    cwdButton.hidden=!!metadata;
     const expanded=new Set([...list.querySelectorAll("details[open]")].map(d=>d.dataset.record));
     list.replaceChildren();
 
@@ -82,7 +86,12 @@ const MentorSidebar = (() => {
       targetSelect.value=options.selected?JSON.stringify({serverId:options.selected.serverId,replId:options.selected.replId}):"";
       const target=await request({type:"target"});
       if(page!==location.href||selecting)return;
+      if(!selected||key(selected)!==key(target))metadata=null;
       selected=target;connected=false;
+      if(target.persistent){
+        try{const info=await request({type:"metadata",...identity(target)});if(page!==location.href||selecting)return;metadata=info;connected=true;}
+        catch{metadata=null;}
+      }else{metadata=null;}
       if(!target.persistent||!target.asyncExecution)return;
       const {executions}=await request({type:"list",...identity(target)});
       if(page!==location.href||selecting)return;
@@ -160,7 +169,7 @@ const MentorSidebar = (() => {
     session.append(targetInfo,connectionInfo,targetSelect,cwdInfo,cwdButton,changeButton);
     targetSelect.addEventListener("change",async e=>{
       if(!e.isTrusted||busy||selecting||!targetSelect.value)return;
-      selecting=true;connected=false;selected=null;render();
+      selecting=true;connected=false;selected=null;metadata=null;render();
       try{await request({type:"selectTarget",...JSON.parse(targetSelect.value)});}
       catch(err){notice.textContent=String(err.message||err);}
       finally{selecting=false;await refresh();}
