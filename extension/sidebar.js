@@ -1,7 +1,7 @@
 /* Page-local execution monitor. Never sends commands or accesses server credentials. */
 const MentorSidebar = (() => {
   const records = [];
-  let host, shadow, panel, list, selected, timer, refreshing=false, serial=0, busy=false, editor, runButton, targetInfo, notice, cwdButton, cwdInfo, targetSelect, changeButton, connectionInfo, connected=false, selecting=false, targetSignature='';
+  let host, shadow, panel, list, selected, timer, refreshing=false, serial=0, busy=false, editor, runButton, targetInfo, notice, cwdButton, cwdInfo, targetSelect, changeButton, connectionInfo, terminalButton, connected=false, selecting=false, targetSignature='';
   const cwdBySession=new Map();
   let metadata=null;
   const pending=new Set();
@@ -36,6 +36,7 @@ const MentorSidebar = (() => {
     connectionInfo.textContent=connected?"● Connected":selected?"● Not verified":"● Disconnected";
     connectionInfo.style.color=connected?"#22a06b":"GrayText";
     targetSelect.disabled=busy||selecting;
+    terminalButton.disabled=!selected?.persistent||!selected.asyncExecution;
     changeButton.disabled=busy||!selected?.persistent;
     runButton.disabled=busy||!selected;
     cwdButton.disabled=busy||!selected?.persistent;
@@ -166,7 +167,13 @@ const MentorSidebar = (() => {
     targetSelect=el("select");targetSelect.setAttribute("aria-label","Select REPL");
     connectionInfo=el("small","Connecting…");
     changeButton=el("button","Change directory");
-    session.append(targetInfo,connectionInfo,targetSelect,cwdInfo,cwdButton,changeButton);
+    terminalButton=el("button","Open terminal");
+    terminalButton.addEventListener("click",async e=>{
+      if(!e.isTrusted||terminalButton.disabled)return;
+      try{const target=await request({type:"target"});if(!target.persistent||!target.asyncExecution)throw Error("Persistent async REPL required");await request({type:"openTerminal",...identity(target)});}
+      catch(err){notice.textContent=String(err.message||err);}
+    });
+    session.append(targetInfo,connectionInfo,targetSelect,cwdInfo,cwdButton,changeButton,terminalButton);
     targetSelect.addEventListener("change",async e=>{
       if(!e.isTrusted||busy||selecting||!targetSelect.value)return;
       selecting=true;connected=false;selected=null;metadata=null;render();
