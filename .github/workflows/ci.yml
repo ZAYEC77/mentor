@@ -22,6 +22,7 @@ jobs:
       - run: |
           for file in extension/*.js; do node --check "$file" || exit 1; done
           python -m json.tool extension/manifest.json > /dev/null
+      - run: node --test tests/content-dom.test.cjs
       - run: docker build -t mentor-ci server
       - name: Smoke test restricted container
         run: |
