@@ -33,7 +33,7 @@ async function handle(m, sender) {
   const reader = response.body.getReader(); let size=0; const decoder=new TextDecoder(); let raw="";
   try { while(true){const {done,value}=await reader.read(); if(done)break; size+=value.byteLength; if(size>262144)throw Error("Response too large"); raw+=decoder.decode(value,{stream:true});} raw+=decoder.decode(); } finally { await reader.cancel().catch(()=>{}); }
   const result=JSON.parse(raw);
-  if(target.asyncExecution && (!/^[a-f0-9]{64}$/.test(result.execution_id) || result.repl_id!==repl.id || result.session_id!==sessionId)) throw Error("Invalid execution response");
+  if(target.asyncExecution && (!/^[a-f0-9]{64}$/.test(result.execution_id) || (["poll","cancel"].includes(m.type) && result.execution_id!==m.executionId) || result.repl_id!==repl.id || result.session_id!==sessionId)) throw Error("Invalid execution response");
   if(target.asyncExecution && result.status==="running") return {...target,executionId:result.execution_id,running:true,output:typeof result.output==="string"?result.output.slice(0,64000):""};
   if(typeof result.output!=="string" || !["ok","error","timeout","cancelled"].includes(result.status)) throw Error("Invalid REPL response");
   return {...target, result:{status:result.status,exitCode:Number.isInteger(result.exit_code)?result.exit_code:null,output:result.output.slice(0,64000),sessionLost:!!result.session_lost,sessionCreated:!!result.session_created,truncated:!!result.truncated||result.output.length>64000}};
