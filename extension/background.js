@@ -23,7 +23,7 @@ async function handle(m, sender) {
   const response = await fetch(server.url.replace(/\/$/,"")+(m.type==="reset"?"/v1/sessions/reset":"/v1/execute"), {
     method:"POST", headers:{"Content-Type":"application/json","Authorization":"Bearer "+server.token},
     body:JSON.stringify({repl_id:repl.id,code:m.code,...(persistent?{session_id:sessionId}:{})}), redirect:"error", credentials:"omit",
-    signal:AbortSignal.timeout(25000)
+    signal:AbortSignal.timeout(1810000)
   });
   if (!response.ok) throw Error("REPL server HTTP "+response.status);
   if (m.type==="reset") return target;
