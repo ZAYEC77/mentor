@@ -120,6 +120,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.authorized(): return
+        if self.path.startswith("/v1/sessions/"):
+            try:
+                return self.send_json(200, SESSIONS.metadata(self.path.removeprefix("/v1/sessions/")))
+            except ValueError:
+                return self.send_json(400, {"error": "Invalid session"})
         if self.path == "/v1/executions":
             with JOBS_LOCK:
                 jobs = [{k: v for k, v in j.items() if k != "output"} for j in JOBS.values()]
