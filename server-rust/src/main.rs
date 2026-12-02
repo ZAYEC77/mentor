@@ -1,0 +1,141 @@
+use axum::{body::Bytes,extract::{State,DefaultBodyLimit},http::{HeaderMap,StatusCode},response::{Response,IntoResponse},routing::{get,post},Json,Router};
+use clap::Parser;
+use rand::{rngs::OsRng,RngCore};
+use serde::Deserialize;
+use serde_json::{json,Value};
+use std::{collections::HashMap,io,path::PathBuf,sync::Arc,time::{Duration,Instant}};
+use subtle::ConstantTimeEq;
+use tokio::{io::{AsyncReadExt,AsyncWriteExt},process::{Child,ChildStdin,ChildStdout,Command},sync::{Mutex,Semaphore}};
+use base64::{engine::general_purpose::STANDARD,Engine};
+use std::os::unix::process::CommandExt;
+const LIMIT:usize=65536;
+const WORKER:&str=r#"
+import ast,base64,sys,traceback
+scope={'__name__':'__main__'}
+for line in sys.stdin:
+    marker,encoded=line.strip().split(' ',1)
+    status=0
+    try:
+        tree=ast.parse(base64.b64decode(encoded).decode(),mode='exec')
+        if tree.body and isinstance(tree.body[-1],ast.Expr):
+            tail=tree.body.pop()
+            exec(compile(tree,'<mentor>','exec'),scope)
+            value=eval(compile(ast.Expression(tail.value),'<mentor>','eval'),scope)
+            if value is not None: print(repr(value))
+        else: exec(compile(tree,'<mentor>','exec'),scope)
+    except BaseException:
+        traceback.print_exc()
+        status=1
+    sys.stdout.flush()
+    sys.stderr.flush()
+    print('\n'+marker+':'+str(status),flush=True)
+"#;
+#[derive(Parser)]
+struct Args{#[arg(long)]config:Option<PathBuf>}
+#[derive(Deserialize)]
+#[serde(default,deny_unknown_fields)]
+struct Config{bind:String,workdir:PathBuf,inherit_env:bool,timeout_seconds:u64,idle_seconds:u64}
+impl Default for Config{fn default()->Self{Self{bind:"127.0.0.1:8090".into(),workdir:"/tmp".into(),inherit_env:false,timeout_seconds:15,idle_seconds:1800}}}
+fn random_hex()->String{let mut b=[0u8;32];OsRng.fill_bytes(&mut b);b.iter().map(|b|format!("{b:02x}")).collect()}
+struct Session{child:Child,pid:i32,input:ChildStdin,output:ChildStdout,target:String,last:Instant}
+impl Drop for Session{fn drop(&mut self){unsafe{libc::kill(-self.pid,libc::SIGKILL);}let _=self.child.start_kill();}}
+impl Session{
+ fn spawn(target:&str,c:&Config)->io::Result<Self>{
+  let mut cmd=if target=="python"{let mut cmd=Command::new("python3");if !c.inherit_env{cmd.arg("-I");}cmd.args(["-u","-c",WORKER]);cmd}else{let mut cmd=Command::new("bash");cmd.args(["--noprofile","--norc"]);cmd};
+  if !c.inherit_env{cmd.env_clear().env("PATH","/usr/local/bin:/usr/bin:/bin").env("LANG","C.UTF-8");}
+  cmd.env_remove("MENTOR_TOKEN").current_dir(&c.workdir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+  unsafe{cmd.as_std_mut().pre_exec(||{if libc::setsid()<0||libc::dup2(1,2)<0{return Err(io::Error::last_os_error());}Ok(())});}
+  let mut child=cmd.spawn()?;let pid=child.id().ok_or_else(||io::Error::other("missing pid"))? as i32;
+  let input=child.stdin.take().unwrap();let output=child.stdout.take().unwrap();
+  Ok(Self{child,pid,input,output,target:target.into(),last:Instant::now()})
+ }
+ async fn run(&mut self,code:&str,seconds:u64)->(Value,bool){
+  let marker=format!("MENTOR_{}",random_hex());let encoded=STANDARD.encode(code);
+  let command=if self.target=="python"{format!("{marker} {encoded}\n")}else{format!("eval \"$(printf %s '{encoded}' | base64 -d)\"; printf '\\n{marker}:%s\\n' \"$?\"\n")};
+  let mut captured=Vec::new();let mut pending=Vec::new();let mut truncated=false;let prefix=format!("\n{marker}:");
+  let result=tokio::time::timeout(Duration::from_secs(seconds),async{
+   let input=&mut self.input;let output=&mut self.output;
+   let read=async{let mut buf=[0u8;8192];loop{
+    let n=output.read(&mut buf).await?;if n==0{return Err(io::Error::new(io::ErrorKind::UnexpectedEof,"interpreter exited"));}
+    pending.extend_from_slice(&buf[..n]);
+    if let Some(i)=pending.windows(prefix.len()).position(|w|w==prefix.as_bytes()){
+     if let Some(end)=pending[i+prefix.len()..].iter().position(|b|*b==b'\n'){
+      if let Some(status)=std::str::from_utf8(&pending[i+prefix.len()..i+prefix.len()+end]).ok().and_then(|s|s.parse::<i32>().ok()){append(&mut captured,&pending[..i],&mut truncated);pending.clear();return Ok(status);}
+     }
+    }
+    if pending.len()>256{let n=pending.len()-256;append(&mut captured,&pending[..n],&mut truncated);pending.drain(..n);}
+   }};
+   let (_,status)=tokio::try_join!(input.write_all(command.as_bytes()),read)?;Ok::<i32,io::Error>(status)
+  }).await;
+  append(&mut captured,&pending,&mut truncated);self.last=Instant::now();
+  let (status,exit,lost)=match result{Ok(Ok(0))=>("ok",Some(0),false),Ok(Ok(n))=>("error",Some(n),false),Ok(Err(_))=>("error",None,true),Err(_)=>("timeout",None,true)};
+  (json!({"status":status,"output":String::from_utf8_lossy(&captured),"truncated":truncated,"exit_code":exit,"session_lost":lost}),lost)
+ }
+}
+fn append(out:&mut Vec<u8>,data:&[u8],truncated:&mut bool){let n=(LIMIT-out.len()).min(data.len());out.extend_from_slice(&data[..n]);*truncated|=n<data.len();}
+type Slot=Arc<Mutex<Option<Session>>>;
+struct App{config:Config,token:String,sessions:Mutex<HashMap<String,Slot>>,stateless:Semaphore}
+fn error(status:StatusCode,msg:&str)->Response{(status,Json(json!({"error":msg}))).into_response()}
+fn authorized(a:&App,h:&HeaderMap)->bool{h.get("authorization").and_then(|v|v.to_str().ok()).and_then(|s|s.strip_prefix("Bearer ")).map(|s|bool::from(s.as_bytes().ct_eq(a.token.as_bytes()))).unwrap_or(false)}
+fn valid_id(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
+async fn repls(State(a):State<Arc<App>>,h:HeaderMap)->Response{
+ if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
+ Json(json!({"repls":[{"id":"bash","name":"Bash","persistent":true},{"id":"python","name":"Python","persistent":true}]})).into_response()
+}
+#[derive(Deserialize)]
+struct Request{repl_id:String,code:String,session_id:Option<String>}
+async fn execute(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{
+ if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
+ let Ok(r)=serde_json::from_slice::<Request>(&body)else{return error(StatusCode::BAD_REQUEST,"Invalid request");};
+ if !matches!(r.repl_id.as_str(),"bash"|"python")||r.code.trim().is_empty()||r.code.len()>LIMIT||r.code.contains('\0'){return error(StatusCode::BAD_REQUEST,"Invalid request");}
+ let Some(id)=r.session_id else{
+  let Ok(_permit)=a.stateless.try_acquire()else{return error(StatusCode::CONFLICT,"Runner busy");};
+  let Ok(mut s)=Session::spawn(&r.repl_id,&a.config)else{return error(StatusCode::INTERNAL_SERVER_ERROR,"Execution failed");};
+  let(mut v,_)=s.run(&r.code,a.config.timeout_seconds).await;v.as_object_mut().unwrap().remove("session_lost");return Json(v).into_response();
+ };
+ if !valid_id(&id){return error(StatusCode::BAD_REQUEST,"Invalid session");}
+ let mut map=a.sessions.lock().await;let created=!map.contains_key(&id);
+ if created&&map.len()>=8{return error(StatusCode::CONFLICT,"Session limit reached");}
+ let slot=map.entry(id.clone()).or_insert_with(||Arc::new(Mutex::new(None))).clone();
+ let Ok(mut guard)=slot.try_lock_owned()else{return error(StatusCode::CONFLICT,"Session busy");};
+ if guard.is_none(){match Session::spawn(&r.repl_id,&a.config){Ok(s)=>*guard=Some(s),Err(_)=>{map.remove(&id);return error(StatusCode::INTERNAL_SERVER_ERROR,"Session execution failed");}}}
+ drop(map);
+ if guard.as_ref().unwrap().target!=r.repl_id{return error(StatusCode::BAD_REQUEST,"Session target mismatch");}
+ let job=tokio::spawn(async move{
+  let(mut v,lost)=guard.as_mut().unwrap().run(&r.code,a.config.timeout_seconds).await;v["session_created"]=json!(created);
+  if lost{let mut map=a.sessions.lock().await;map.remove(&id);*guard=None;}v
+ });
+ match job.await{Ok(v)=>Json(v).into_response(),Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Execution failed")}
+}
+#[derive(Deserialize)]struct Reset{session_id:String}
+async fn reset(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{
+ if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
+ let Ok(r)=serde_json::from_slice::<Reset>(&body)else{return error(StatusCode::BAD_REQUEST,"Invalid session");};
+ if !valid_id(&r.session_id){return error(StatusCode::BAD_REQUEST,"Invalid session");}
+ let mut map=a.sessions.lock().await;
+ if let Some(slot)=map.get(&r.session_id).cloned(){let Ok(mut g)=slot.try_lock_owned()else{return error(StatusCode::CONFLICT,"Session busy");};map.remove(&r.session_id);*g=None;}
+ Json(json!({"status":"ok"})).into_response()
+}
+#[tokio::main]
+async fn main()->Result<(),Box<dyn std::error::Error>>{
+ if unsafe{libc::geteuid()}==0{return Err("Do not run Mentor as root".into());}
+ let args=Args::parse();let config:Config=match args.config{Some(p)=>toml::from_str(&std::fs::read_to_string(p)?)?,None=>Config::default()};
+ if config.timeout_seconds==0||config.timeout_seconds>20||config.idle_seconds==0{return Err("Invalid timeout (1..20 seconds) or idle interval".into());}
+ if !config.workdir.is_dir(){return Err("Invalid workdir".into());}
+ let token=match std::env::var("MENTOR_TOKEN"){Ok(s) if s.len()>=32=>s,Ok(_)=>return Err("MENTOR_TOKEN must be at least 32 characters".into()),Err(std::env::VarError::NotPresent)=>random_hex(),Err(e)=>return Err(e.into())};
+ let listener=tokio::net::TcpListener::bind(&config.bind).await?;
+ eprintln!("Mentor listening on {}",listener.local_addr()?);eprintln!("Mentor token: {token}");
+ let a=Arc::new(App{config,token,sessions:Mutex::new(HashMap::new()),stateless:Semaphore::new(1)});
+ let reaper=a.clone();tokio::spawn(async move{loop{tokio::time::sleep(Duration::from_secs(30)).await;let mut map=reaper.sessions.lock().await;map.retain(|_,slot|match slot.try_lock(){Ok(g)=>g.as_ref().map(|s|s.last.elapsed()<Duration::from_secs(reaper.config.idle_seconds)).unwrap_or(false),Err(_)=>true});}});
+ let app=Router::new().route("/v1/repls",get(repls)).route("/v1/execute",post(execute)).route("/v1/sessions/reset",post(reset)).layer(DefaultBodyLimit::max(400000)).with_state(a.clone());
+ axum::serve(listener,app).with_graceful_shutdown(async{let mut term=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");tokio::select!{_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}}).await?;
+ a.sessions.lock().await.clear();Ok(())
+}
+#[cfg(test)]
+mod tests{
+ use super::*;
+ #[test]fn tokens_and_ids(){let a=random_hex();assert!(valid_id(&a));assert_ne!(a,random_hex());assert!(!valid_id("abc"));}
+ #[test]fn bounded_output(){let mut out=vec![];let mut truncated=false;append(&mut out,&vec![0;LIMIT+1],&mut truncated);assert_eq!(out.len(),LIMIT);assert!(truncated);}
+ #[tokio::test]async fn persistent_bash(){let mut s=Session::spawn("bash",&Config::default()).unwrap();assert_eq!(s.run("x=42",5).await.0["status"],"ok");assert_eq!(s.run("echo $x",5).await.0["output"],"42\n");}
+ #[tokio::test]async fn persistent_python(){let mut s=Session::spawn("python",&Config::default()).unwrap();assert_eq!(s.run("x=42",5).await.0["status"],"ok");assert_eq!(s.run("x+1",5).await.0["output"],"43\n");}
+}
