@@ -41,7 +41,7 @@ async function handle(m, sender) {
   if(target.asyncExecution && (!/^[a-f0-9]{64}$/.test(result.execution_id) || (["poll","cancel"].includes(m.type) && result.execution_id!==m.executionId) || result.repl_id!==repl.id || result.session_id!==sessionId)) throw Error("Invalid execution response");
   if(target.asyncExecution && result.status==="running") return {...target,executionId:result.execution_id,running:true,output:typeof result.output==="string"?result.output.slice(0,64000):""};
   if(typeof result.output!=="string" || !["ok","error","timeout","cancelled"].includes(result.status)) throw Error("Invalid REPL response");
-  return {...target, result:{status:result.status,exitCode:Number.isInteger(result.exit_code)?result.exit_code:null,output:result.output.slice(0,64000),sessionLost:!!result.session_lost,sessionCreated:!!result.session_created,truncated:!!result.truncated||result.output.length>64000}};
+  return {...target,...(target.asyncExecution?{executionId:result.execution_id}:{}), result:{status:result.status,exitCode:Number.isInteger(result.exit_code)?result.exit_code:null,output:result.output.slice(0,64000),sessionLost:!!result.session_lost,sessionCreated:!!result.session_created,truncated:!!result.truncated||result.output.length>64000}};
 }
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{
   if(sender.id!==chrome.runtime.id || !sender.tab || sender.frameId!==0 || !sender.url?.startsWith("https://chatgpt.com/")) return;
