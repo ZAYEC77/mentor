@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch
-from sessions import SessionStore
+from sessions import SessionStore, bash_args
 
 class PersistentTests(unittest.TestCase):
     def setUp(self):
@@ -18,6 +18,14 @@ class PersistentTests(unittest.TestCase):
         self.assertEqual(self.store.run("python", self.b, "x")["status"], "error")
         self.store.reset(self.a)
         self.assertEqual(self.store.run("python", self.a, "x")["status"], "error")
+
+    def test_login_shell_opt_in(self):
+        with patch.dict("os.environ", {"MENTOR_LOGIN_SHELL": "0"}):
+            self.assertEqual(bash_args(), ["bash", "--noprofile", "--norc"])
+            self.assertEqual(self.store.run("bash", self.a, "shopt -q login_shell")["status"], "error")
+        with patch.dict("os.environ", {"MENTOR_LOGIN_SHELL": "1"}):
+            self.assertEqual(bash_args(), ["bash", "--login"])
+            self.assertEqual(self.store.run("bash", self.b, "shopt -q login_shell")["status"], "ok")
 
     def test_bash_state(self):
         self.store.run("bash", self.a, "x=42\ncd /")

@@ -34,8 +34,8 @@ for line in sys.stdin:
 struct Args{#[arg(long)]config:Option<PathBuf>}
 #[derive(Deserialize)]
 #[serde(default,deny_unknown_fields)]
-struct Config{bind:String,workdir:PathBuf,inherit_env:bool,timeout_seconds:u64,idle_seconds:u64}
-impl Default for Config{fn default()->Self{Self{bind:"127.0.0.1:8090".into(),workdir:"/tmp".into(),inherit_env:true,timeout_seconds:300,idle_seconds:1800}}}
+struct Config{bind:String,workdir:PathBuf,inherit_env:bool,login_shell:bool,timeout_seconds:u64,idle_seconds:u64}
+impl Default for Config{fn default()->Self{Self{bind:"127.0.0.1:8090".into(),workdir:"/tmp".into(),inherit_env:true,login_shell:false,timeout_seconds:300,idle_seconds:1800}}}
 fn random_hex()->String{let mut b=[0u8;32];OsRng.fill_bytes(&mut b);b.iter().map(|b|format!("{b:02x}")).collect()}
 // Quote source as one shell word, preserving every newline and metacharacter.
 fn shell_quote(code:&str)->String{format!("'{}'",code.replace('\'',"'\\''"))}
@@ -44,7 +44,7 @@ struct Session{child:Child,pid:i32,input:ChildStdin,output:ChildStdout,target:St
 impl Drop for Session{fn drop(&mut self){unsafe{libc::kill(-self.pid,libc::SIGKILL);}let _=self.child.start_kill();}}
 impl Session{
  fn spawn(target:&str,c:&Config)->io::Result<Self>{
-  let mut cmd=if target=="python"{let mut cmd=Command::new("python3");if !c.inherit_env{cmd.arg("-I");}cmd.args(["-u","-c",WORKER]);cmd}else{let mut cmd=Command::new("bash");cmd.args(["--noprofile","--norc"]);cmd};
+  let mut cmd=if target=="python"{let mut cmd=Command::new("python3");if !c.inherit_env{cmd.arg("-I");}cmd.args(["-u","-c",WORKER]);cmd}else{let mut cmd=Command::new("bash");if c.login_shell{cmd.arg("--login");}else{cmd.args(["--noprofile","--norc"]);}cmd};
   if !c.inherit_env{cmd.env_clear().env("PATH","/usr/local/bin:/usr/bin:/bin").env("LANG","C.UTF-8");}
   cmd.env_remove("MENTOR_TOKEN").current_dir(&c.workdir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
   unsafe{cmd.as_std_mut().pre_exec(||{if libc::setsid()<0||libc::dup2(1,2)<0{return Err(io::Error::last_os_error());}Ok(())});}
@@ -193,6 +193,14 @@ mod tests{
  use super::*;
  #[test]fn tokens_and_ids(){let a=random_hex();assert!(valid_id(&a));assert_ne!(a,random_hex());assert!(!valid_id("abc"));}
  #[test]fn bounded_output(){let mut out=vec![];let mut truncated=false;append(&mut out,&vec![0;LIMIT+1],&mut truncated);assert_eq!(out.len(),LIMIT);assert!(truncated);}
+ #[tokio::test]async fn login_shell_opt_in(){
+  let mut config=Config::default();
+  let mut regular=Session::spawn("bash",&config).unwrap();
+  assert_eq!(regular.run("shopt -q login_shell",5).await.0["status"],"error");
+  config.login_shell=true;
+  let mut login=Session::spawn("bash",&config).unwrap();
+  assert_eq!(login.run("shopt -q login_shell",5).await.0["status"],"ok");
+ }
  #[tokio::test]async fn persistent_bash(){let mut s=Session::spawn("bash",&Config::default()).unwrap();assert_eq!(s.run("x=42",5).await.0["status"],"ok");assert_eq!(s.run("echo $x",5).await.0["output"],"42\n");}
  #[tokio::test]async fn bash_quoting_without_external_tools(){
   let mut s=Session::spawn("bash",&Config::default()).unwrap();

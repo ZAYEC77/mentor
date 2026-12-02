@@ -21,7 +21,7 @@ Run only in a dedicated disposable sandbox; arbitrary code execution is the purp
 
 For remote access bind the published port to a trusted VPN address or use a TLS reverse proxy. Restrict inbound traffic to authorized clients and block unwanted container egress. The token grants arbitrary execution inside the runner. Treat it as a secret. Container isolation is not a hardened multi-tenant security boundary. Output is capped on return; the tmpfs limits temporary file growth. The runner limits persistent sessions to eight, expires idle sessions after 30 minutes, serializes commands within a session (busy requests return 409), and times out after 300 seconds by default (set MENTOR_TIMEOUT_SECONDS to 1–1800). Timeout or interpreter termination destroys the session. Sessions are logical state separation, not security isolation; all code shares the container and filesystem.
 
-The runner inherits the server environment except MENTOR_TOKEN by default. Set MENTOR_INHERIT_ENV=0 for the old minimal environment. Other environment secrets may be accessible to executed code; launch the server from a correctly configured shell.
+The runner inherits the server environment except MENTOR_TOKEN by default. Set MENTOR_INHERIT_ENV=0 for the old minimal environment. Other environment secrets may be accessible to executed code; launch the server from a correctly configured shell. Set MENTOR_LOGIN_SHELL=1 to opt into Bash login startup files (/etc/profile and the first available user login profile). Default is off. Profiles may change PATH, cwd, or emit output; only use trusted profiles. Python is unaffected.
 
 ## Protocol v1
 

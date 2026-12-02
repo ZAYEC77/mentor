@@ -1,5 +1,7 @@
 bind = "127.0.0.1:8090"
 workdir = "/tmp"
 inherit_env = true
+# Opt in to Bash login startup files on trusted native hosts.
+login_shell = false
 timeout_seconds = 300
 idle_seconds = 1800

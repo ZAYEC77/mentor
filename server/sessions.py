@@ -15,6 +15,10 @@ TIMEOUT = int(os.environ.get("MENTOR_TIMEOUT_SECONDS", "300"))
 if not 1 <= TIMEOUT <= 1800:
     raise ValueError("MENTOR_TIMEOUT_SECONDS must be between 1 and 1800")
 
+def bash_args():
+    return ["bash", "--login"] if os.environ.get("MENTOR_LOGIN_SHELL", "0") == "1" else ["bash", "--noprofile", "--norc"]
+
+
 def runner_env():
     if os.environ.get("MENTOR_INHERIT_ENV", "1") == "0":
         return {"PATH": "/usr/local/bin:" + os.defpath, "LANG": "C.UTF-8"}
@@ -53,7 +57,7 @@ class Session:
         self.last_used = time.monotonic()
         self.lock = threading.Lock()
         args = (["python3", "-I", "-u", "-c", PYTHON_WORKER] if target == "python"
-                else ["bash", "--noprofile", "--norc"])
+                else bash_args())
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, start_new_session=True,
                                      env=runner_env(),
