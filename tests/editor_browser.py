@@ -7,7 +7,9 @@ ROOT = Path(__file__).resolve().parents[1]
 with sync_playwright() as p:
     browser = p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
     page = browser.new_page()
-    page.add_init_script(path=ROOT / "extension/execution.js")
+    # Playwright wraps init scripts; explicitly expose the module only in this fixture.
+    script = (ROOT / "extension/execution.js").read_text(encoding="utf-8")
+    page.add_init_script(script=script + "\nwindow.__mentorTestExecution = MentorExecution;\n")
     page.route("https://mentor.test/", lambda route: route.fulfill(
         content_type="text/html",
         body="""<textarea id="composer"></textarea><script>
@@ -26,9 +28,10 @@ with sync_playwright() as p:
         </script>"""
     ))
     page.goto("https://mentor.test/")
+    assert page.evaluate("typeof window.__mentorTestExecution.open") == "function"
     page.evaluate("""() => {
       window.result = 'pending';
-      MentorExecution.open({target:{label:'Test',url:'local',autoInsert:true},source:'echo old'})
+      window.__mentorTestExecution.open({target:{label:'Test',url:'local',autoInsert:true},source:'echo old'})
         .then(value => window.result = value);
     }""")
     # Closed shadow DOM: interact with the actual focused editor via keyboard.
@@ -47,7 +50,7 @@ with sync_playwright() as p:
     assert page.locator("#composer").input_value() == "normal chat"
     page.evaluate("""() => {
       window.result = 'pending';
-      MentorExecution.open({target:{label:'Test',url:'local'},source:'pwd'})
+      window.__mentorTestExecution.open({target:{label:'Test',url:'local'},source:'pwd'})
         .then(value => window.result = value);
     }""")
     page.keyboard.press("Escape")
