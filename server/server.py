@@ -10,7 +10,7 @@ import secrets
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from sessions import SessionStore, runner_env, TIMEOUT
+from sessions import SessionStore, runner_env, bash_args, TIMEOUT
 
 SESSIONS = SessionStore()
 
@@ -61,7 +61,8 @@ def start_job(target, data):
 
 def execute(target, code, progress=None, cancel=None, timeout_seconds=None):
     with tempfile.TemporaryFile() as output:
-        proc = subprocess.Popen(TARGETS[target][1] + [code], stdout=output,
+        args = bash_args() + ["-c"] if target == "bash" else TARGETS[target][1]
+        proc = subprocess.Popen(args + [code], stdout=output,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 start_new_session=True, env=runner_env(),
                                 cwd=os.environ.get("MENTOR_WORKDIR", "/tmp"))
