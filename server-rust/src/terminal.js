@@ -1,6 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let token="", generation=0, timer=null, busy=false, active=null, selected="", localSessions=new Map(), preferred=new URLSearchParams(location.hash.slice(1)).get("session");
+const preferredRepl=new URLSearchParams(location.hash.slice(1)).get("repl");
 if(!/^[a-f0-9]{64}$/.test(preferred||""))preferred=null;
 history.replaceState(null,"",location.pathname);
 const status=(s)=>{$("status").textContent=s;};
@@ -49,6 +50,7 @@ async function refresh(){
   const {executions}=await api("executions");
   if(g!==generation)return;
   for(const j of executions)addSession(j.session_id,j.repl_id);
+  if(preferred&&!localSessions.has(preferred)&&["bash","python"].includes(preferredRepl))addSession(preferred,preferredRepl);
   if(preferred&&localSessions.has(preferred)){$("repl").value=localSessions.get(preferred);selected=preferred;preferred=null;}
   updateOptions();
   const id=selected;
