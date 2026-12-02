@@ -212,5 +212,22 @@ cat_placeholder='unused'
   assert!(!lost);
   assert_eq!(v["output"],"Привіт\n");
  }
+ #[tokio::test]async fn controlled_output_and_cancel(){
+  let mut session=Session::spawn("bash",&Config::default()).unwrap();
+  let control=Arc::new((AtomicBool::new(false),std::sync::Mutex::new((String::new(),false))));
+  let observer=control.clone();
+  let run=tokio::spawn(async move{session.run_controlled("echo ready; sleep 20",30,Some(control)).await});
+  tokio::time::timeout(Duration::from_secs(5),async{
+   loop{if observer.1.lock().unwrap().0.contains("ready"){break;}tokio::time::sleep(Duration::from_millis(20)).await;}
+  }).await.unwrap();
+  observer.0.store(true,Ordering::Relaxed);
+  let (result,lost)=tokio::time::timeout(Duration::from_secs(5),run).await.unwrap().unwrap();
+  assert_eq!(result["status"],"cancelled");assert!(lost);
+ }
+ #[tokio::test]async fn controlled_timeout(){
+  let mut s=Session::spawn("bash",&Config::default()).unwrap();
+  let (v,lost)=s.run("sleep 20",1).await;
+  assert_eq!(v["status"],"timeout");assert!(lost);
+ }
  #[tokio::test]async fn persistent_python(){let mut s=Session::spawn("python",&Config::default()).unwrap();assert_eq!(s.run("x=42",5).await.0["status"],"ok");assert_eq!(s.run("x+1",5).await.0["output"],"43\n");}
 }
