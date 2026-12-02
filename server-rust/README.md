@@ -7,3 +7,5 @@ Bash must be installed for Bash REPL; no external base64 utility is needed. Pyth
 For systemd user services use ExecStart=/absolute/path/mentor-server --config /absolute/path/mentor.toml, Restart=on-failure, and WantedBy=default.target. Use a private EnvironmentFile with MENTOR_TOKEN for stable credentials; restrict journal access. Enable with systemctl --user enable --now mentor.service. Enable lingering if startup before login is needed.
 
 Docker, SSH, Zsh and Windows are not implemented in this initial version.
+
+Set `login_shell = true` in the TOML configuration to start Bash as a login shell, loading system and user login profiles. Default is false. Profiles can modify PATH, cwd and output; use only trusted profiles. Python is unaffected.
