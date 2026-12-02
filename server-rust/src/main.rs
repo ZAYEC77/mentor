@@ -90,19 +90,19 @@ fn authorized(a:&App,h:&HeaderMap)->bool{h.get("authorization").and_then(|v|v.to
 fn valid_id(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 async fn repls(State(a):State<Arc<App>>,h:HeaderMap)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
- Json(json!({"repls":[{"id":"bash","name":"Bash","persistent":true,"async_execution":true},{"id":"python","name":"Python","persistent":true,"async_execution":true}]})).into_response()
+ Json(json!({"repls":[{"id":"bash","name":"Bash","persistent":true,"async_execution":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800},{"id":"python","name":"Python","persistent":true,"async_execution":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800}]})).into_response()
 }
 #[derive(Deserialize)]
-struct Request{repl_id:String,code:String,session_id:Option<String>}
+struct Request{repl_id:String,code:String,session_id:Option<String>,timeout_seconds:Option<u64>}
 async fn execute(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{execute_controlled(a,h,body,None).await}
 async fn execute_controlled(a:Arc<App>,h:HeaderMap,body:Bytes,control:Option<Control>)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
  let Ok(r)=serde_json::from_slice::<Request>(&body)else{return error(StatusCode::BAD_REQUEST,"Invalid request");};
- if !matches!(r.repl_id.as_str(),"bash"|"python")||r.code.trim().is_empty()||r.code.len()>LIMIT||r.code.contains('\0'){return error(StatusCode::BAD_REQUEST,"Invalid request");}
+ if !matches!(r.repl_id.as_str(),"bash"|"python")||r.code.trim().is_empty()||r.code.len()>LIMIT||r.code.contains('\0')||r.timeout_seconds.is_some_and(|t|t==0||t>1800){return error(StatusCode::BAD_REQUEST,"Invalid request");}
  let Some(id)=r.session_id else{
   let Ok(_permit)=a.stateless.try_acquire()else{return error(StatusCode::CONFLICT,"Runner busy");};
   let Ok(mut s)=Session::spawn(&r.repl_id,&a.config)else{return error(StatusCode::INTERNAL_SERVER_ERROR,"Execution failed");};
-  let(mut v,_)=s.run_controlled(&r.code,a.config.timeout_seconds,control).await;v.as_object_mut().unwrap().remove("session_lost");return Json(v).into_response();
+  let(mut v,_)=s.run_controlled(&r.code,r.timeout_seconds.unwrap_or(a.config.timeout_seconds),control).await;v.as_object_mut().unwrap().remove("session_lost");return Json(v).into_response();
  };
  if !valid_id(&id){return error(StatusCode::BAD_REQUEST,"Invalid session");}
  let mut map=a.sessions.lock().await;let created=!map.contains_key(&id);
@@ -113,7 +113,7 @@ async fn execute_controlled(a:Arc<App>,h:HeaderMap,body:Bytes,control:Option<Con
  drop(map);
  if guard.as_ref().unwrap().target!=r.repl_id{return error(StatusCode::BAD_REQUEST,"Session target mismatch");}
  let job=tokio::spawn(async move{
-  let(mut v,lost)=guard.as_mut().unwrap().run_controlled(&r.code,a.config.timeout_seconds,control).await;v["session_created"]=json!(created);
+  let(mut v,lost)=guard.as_mut().unwrap().run_controlled(&r.code,r.timeout_seconds.unwrap_or(a.config.timeout_seconds),control).await;v["session_created"]=json!(created);
   if lost{let mut map=a.sessions.lock().await;map.remove(&id);*guard=None;}v
  });
  match job.await{Ok(v)=>Json(v).into_response(),Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Execution failed")}
@@ -122,12 +122,12 @@ fn now_seconds()->u64{std::time::SystemTime::now().duration_since(std::time::UNI
 async fn start_execution(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
  let Ok(r)=serde_json::from_slice::<Request>(&body)else{return error(StatusCode::BAD_REQUEST,"Invalid request");};
- if !matches!(r.repl_id.as_str(),"bash"|"python")||r.code.trim().is_empty()||r.code.len()>LIMIT||r.code.contains('\0')||r.session_id.as_ref().is_some_and(|id|!valid_id(id)){return error(StatusCode::BAD_REQUEST,"Invalid request");}
+ if !matches!(r.repl_id.as_str(),"bash"|"python")||r.code.trim().is_empty()||r.code.len()>LIMIT||r.code.contains('\0')||r.timeout_seconds.is_some_and(|t|t==0||t>1800)||r.session_id.as_ref().is_some_and(|id|!valid_id(id)){return error(StatusCode::BAD_REQUEST,"Invalid request");}
  let mut jobs=a.jobs.lock().await;
  jobs.retain(|_,j|j["finished_at"].as_u64().map(|t|now_seconds().saturating_sub(t)<1800).unwrap_or(true));
  if jobs.len()>=128||jobs.values().filter(|j|j["status"]=="running").count()>=8{return error(StatusCode::CONFLICT,"Execution limit reached");}
  let id=random_hex();
- let initial=json!({"execution_id":id,"status":"running","output":"","repl_id":r.repl_id,"session_id":r.session_id,"started_at":now_seconds()});
+ let initial=json!({"execution_id":id,"status":"running","output":"","repl_id":r.repl_id,"session_id":r.session_id,"started_at":now_seconds(),"timeout_seconds":r.timeout_seconds.unwrap_or(a.config.timeout_seconds)});
  let control=Arc::new((AtomicBool::new(false),std::sync::Mutex::new((String::new(),false))));
  a.controls.lock().await.insert(id.clone(),control.clone());jobs.insert(id.clone(),initial.clone());drop(jobs);
  tokio::spawn(async move{
