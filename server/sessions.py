@@ -68,7 +68,7 @@ class Session:
         self.proc.stdin.close()
         self.proc.stdout.close()
 
-    def run(self, code):
+    def run(self, code, progress=None, cancel=None):
         marker = "MENTOR_" + secrets.token_hex(24)
         encoded = base64.b64encode(code.encode()).decode()
         if self.target == "python":
@@ -89,18 +89,26 @@ class Session:
             remaining = LIMIT - len(output)
             output.extend(data[:remaining])
             truncated |= len(data) > remaining
+        interrupted = False
         with selectors.DefaultSelector() as selector:
             os.set_blocking(self.proc.stdin.fileno(), False)
             selector.register(self.proc.stdin, selectors.EVENT_WRITE)
             selector.register(self.proc.stdout, selectors.EVENT_READ)
             while time.monotonic() < deadline:
-                for key, _ in selector.select(max(0, deadline - time.monotonic())):
+                if cancel is not None and cancel.is_set() and not interrupted:
+                    interrupted = True
+                    deadline = min(deadline, time.monotonic() + 0.5)
+                    try:
+                        os.killpg(self.proc.pid, signal.SIGINT)
+                    except ProcessLookupError:
+                        pass
+                for key, _ in selector.select(min(0.1, max(0, deadline - time.monotonic()))):
                     if key.fileobj is self.proc.stdin:
                         try:
                             payload = payload[os.write(key.fd, payload):]
                         except (BrokenPipeError, BlockingIOError):
                             if self.proc.poll() is not None:
-                                return self.result(output, truncated, "error", None, True)
+                                return self.result(output, truncated, "cancelled" if interrupted else "error", None, True)
                             continue
                         if not payload:
                             selector.unregister(key.fileobj)
@@ -108,18 +116,26 @@ class Session:
                     chunk = os.read(key.fd, 8192)
                     if not chunk:
                         append(pending)
-                        return self.result(output, truncated, "error", self.proc.poll(), True)
+                        return self.result(output, truncated, "cancelled" if interrupted else "error", self.proc.poll(), True)
                     pending += chunk
                     match = pattern.search(pending)
                     if match:
                         append(pending[:match.start()])
                         status = int(match.group(1))
-                        return self.result(output, truncated, "ok" if status == 0 else "error", status, False)
-                    if len(pending) > 256:
-                        append(pending[:-256])
-                        pending = pending[-256:]
+                        return self.result(output, truncated, "cancelled" if interrupted else ("ok" if status == 0 else "error"), status, interrupted)
+                    # Retain only a possible partial protocol marker, not arbitrary output.
+                    prefix = b"\n" + marker.encode() + b":"
+                    pos = pending.find(prefix)
+                    if pos < 0:
+                        keep = next((n for n in range(min(len(prefix)-1, len(pending)), 0, -1) if pending.endswith(prefix[:n])), 0)
+                        pos = len(pending) - keep
+                    if pos:
+                        append(pending[:pos])
+                        pending = pending[pos:]
+                    if progress:
+                        progress(output.decode("utf-8", "replace"), truncated)
         append(pending)
-        return self.result(output, truncated, "timeout", None, True)
+        return self.result(output, truncated, "cancelled" if interrupted else "timeout", None, True)
 
     @staticmethod
     def result(output, truncated, status, exit_code, lost):
@@ -141,7 +157,7 @@ class SessionStore:
                     finally:
                         session.lock.release()
 
-    def run(self, target, key, code):
+    def run(self, target, key, code, progress=None, cancel=None):
         if not isinstance(key, str) or not SESSION_ID.fullmatch(key):
             raise ValueError("Invalid session ID")
         self.reap()
@@ -157,7 +173,7 @@ class SessionStore:
             if not session.lock.acquire(False):
                 raise RuntimeError("Session busy")
         try:
-            result = session.run(code)
+            result = session.run(code, progress, cancel)
             result["session_created"] = created
             if result["session_lost"]:
                 with self.lock:
