@@ -77,12 +77,20 @@
           try {
             const identity={serverId:target.serverId,replId:target.replId,sessionId:target.sessionId,targetVersion:target.targetVersion};
             let reply=await request({type:"execute",...identity,code:approval.code});
-            while(reply.running){
+            const live=document.createElement("pre");
+            const stop=document.createElement("button");stop.type="button";stop.textContent="Stop";
+            if(reply.running){
+              results.append(stop,live);
+              stop.addEventListener("click",async e=>{if(!e.isTrusted||stop.disabled||location.href!==page)return;stop.disabled=true;try{await request({type:"cancel",...identity,executionId:reply.executionId});stop.textContent="Stopping…";}catch(error){stop.disabled=false;stop.textContent="Retry stop";status.textContent=error.message;}});
+            }
+            try{while(reply.running){
+              live.textContent=reply.output||"";
               status.textContent="Running · "+reply.executionId.slice(0,8);
               await new Promise(resolve=>setTimeout(resolve,1000));
               if(location.href!==page) throw Error("Conversation changed; execution continues on server");
               reply=await request({type:"poll",...identity,executionId:reply.executionId});
             }
+            }finally{stop.remove();live.remove();}
             ({result,label}=reply);
           } catch (error) {
             result={status:"request failed",output:String(error.message||error),unconfirmed:true};
