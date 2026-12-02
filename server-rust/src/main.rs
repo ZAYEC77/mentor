@@ -52,6 +52,7 @@ impl Session{
   let input=child.stdin.take().unwrap();let output=child.stdout.take().unwrap();
   Ok(Self{child,pid,input,output,target:target.into(),last:Instant::now()})
  }
+ #[cfg(test)]
  async fn run(&mut self,code:&str,seconds:u64)->(Value,bool){self.run_controlled(code,seconds,None).await}
  async fn run_controlled(&mut self,code:&str,seconds:u64,control:Option<Control>)->(Value,bool){
   let marker=format!("MENTOR_{}",random_hex());
