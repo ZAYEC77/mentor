@@ -68,7 +68,7 @@ class Session:
         self.proc.stdin.close()
         self.proc.stdout.close()
 
-    def run(self, code, progress=None, cancel=None):
+    def run(self, code, progress=None, cancel=None, timeout_seconds=None):
         marker = "MENTOR_" + secrets.token_hex(24)
         encoded = base64.b64encode(code.encode()).decode()
         if self.target == "python":
@@ -83,7 +83,7 @@ class Session:
         output = bytearray()
         pending = b""
         truncated = False
-        deadline = time.monotonic() + TIMEOUT
+        deadline = time.monotonic() + (TIMEOUT if timeout_seconds is None else timeout_seconds)
         def append(data):
             nonlocal truncated
             remaining = LIMIT - len(output)
@@ -157,7 +157,7 @@ class SessionStore:
                     finally:
                         session.lock.release()
 
-    def run(self, target, key, code, progress=None, cancel=None):
+    def run(self, target, key, code, progress=None, cancel=None, timeout_seconds=None):
         if not isinstance(key, str) or not SESSION_ID.fullmatch(key):
             raise ValueError("Invalid session ID")
         self.reap()
@@ -173,7 +173,7 @@ class SessionStore:
             if not session.lock.acquire(False):
                 raise RuntimeError("Session busy")
         try:
-            result = session.run(code, progress, cancel)
+            result = session.run(code, progress, cancel, timeout_seconds)
             result["session_created"] = created
             if result["session_lost"]:
                 with self.lock:
