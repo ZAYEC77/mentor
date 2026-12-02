@@ -29,7 +29,8 @@ const MentorSidebar = (() => {
   }
   function render() {
     if(!list) return;
-    targetInfo.textContent=selected?selected.label+" · "+(selected.persistent?"Persistent":"Stateless"):"Target unavailable";
+    targetInfo.textContent=selected?selected.label:"Target unavailable";
+    targetInfo.title=selected?.sessionId||"Stateless";
     runButton.disabled=busy||!selected;
     cwdButton.disabled=busy||!selected?.persistent;
     cwdInfo.textContent=selected?(cwdBySession.get(key(selected))||"CWD unknown — check directory"):"CWD unavailable";
@@ -121,6 +122,7 @@ const MentorSidebar = (() => {
         if(page!==location.href)throw Error("Conversation changed; execution continues on server");
         reply=await request({type:"poll",...id,executionId:reply.executionId});
       }
+      if(reply.executionId)record.executionId=reply.executionId;
       finish(record,reply.result,Date.now()-record.started);
       if(checkCwd&&approval.code===source&&reply.result.status==="ok")cwdBySession.set(key(target),reply.result.output.trim());
       notice.textContent=reply.result.status;
@@ -134,7 +136,7 @@ const MentorSidebar = (() => {
     if(host?.isConnected) return;
     host=el("div"); host.style.cssText="position:fixed;right:12px;top:64px;z-index:2147483646;";
     shadow=host.attachShadow({mode:"closed"});
-    const style=el("style",":host{font:14px system-ui;color-scheme:light dark}button{font:inherit;cursor:pointer;background:Canvas;color:CanvasText;border:1px solid GrayText;border-radius:8px;padding:8px}aside{position:fixed;right:0;top:0;bottom:0;width:min(420px,90vw);box-sizing:border-box;background:Canvas;color:CanvasText;border-left:1px solid GrayText;padding:16px;overflow:auto;box-shadow:0 0 20px #0003}aside[hidden]{display:none}header{display:flex;justify-content:space-between;align-items:center}section{border:1px solid GrayText;border-radius:8px;padding:12px;margin:12px 0;overflow-wrap:anywhere}small{display:block;color:GrayText;margin:4px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px monospace;background:color-mix(in srgb,CanvasText 7%,Canvas);padding:8px}details{margin-top:10px}summary{cursor:pointer}textarea{display:block;box-sizing:border-box;width:100%;min-height:96px;resize:vertical;margin:10px 0;padding:10px;border:1px solid GrayText;border-radius:8px;background:Canvas;color:CanvasText;font:13px monospace}button:disabled{opacity:.45;cursor:default}#unused{display:none}");
+    const style=el("style",":host{font:14px system-ui;color-scheme:light dark}button{font:inherit;cursor:pointer;background:Canvas;color:CanvasText;border:1px solid GrayText;border-radius:8px;padding:8px}aside{position:fixed;right:0;top:0;bottom:0;width:min(420px,90vw);box-sizing:border-box;background:Canvas;color:CanvasText;border-left:1px solid GrayText;padding:16px;overflow:auto;box-shadow:0 0 20px #0003}aside[hidden]{display:none}header{display:flex;justify-content:space-between;align-items:center;padding-bottom:12px;border-bottom:1px solid color-mix(in srgb,CanvasText 15%,Canvas)}section{border:1px solid color-mix(in srgb,CanvasText 20%,Canvas);border-radius:12px;padding:14px;margin:14px 0;overflow-wrap:anywhere;background:color-mix(in srgb,CanvasText 4%,Canvas)}small{display:block;color:GrayText;margin:4px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px monospace;background:color-mix(in srgb,CanvasText 7%,Canvas);padding:8px}details{margin-top:10px;padding:10px;border-radius:8px;background:Canvas}summary{cursor:pointer}textarea{display:block;box-sizing:border-box;width:100%;min-height:96px;resize:vertical;margin:10px 0;padding:10px;border:1px solid GrayText;border-radius:8px;background:Canvas;color:CanvasText;font:13px monospace}button:disabled{opacity:.45;cursor:default}");
     const toggle=el("button","Mentor"); toggle.setAttribute("aria-expanded","false");
     panel=el("aside"); panel.hidden=true; panel.setAttribute("aria-label","Mentor execution monitor");
     const header=el("header"), close=el("button","Close");
@@ -159,5 +161,5 @@ const MentorSidebar = (() => {
   if(typeof document!=="undefined") {
     if(document.body) mount(); else document.addEventListener("DOMContentLoaded",mount,{once:true});
   }
-  return {begin,progress,finish};
+  return {begin,progress,finish,insertResult:null};
 })();
