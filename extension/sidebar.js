@@ -1,7 +1,8 @@
 /* Page-local execution monitor. Never sends commands or accesses server credentials. */
 const MentorSidebar = (() => {
   const records = [];
-  let host, shadow, panel, list, selected, timer, refreshing=false, serial=0;
+  let host, shadow, panel, list, selected, timer, refreshing=false, serial=0, busy=false, editor, runButton, targetInfo, notice, cwdButton, cwdInfo;
+  const cwdBySession=new Map();
   const pending=new Set();
   async function request(message){const reply=await chrome.runtime.sendMessage(message);if(!reply||reply.error)throw Error(reply?.error||"No response");return reply.value;}
   const identity=t=>({serverId:t.serverId,replId:t.replId,sessionId:t.sessionId,targetVersion:t.targetVersion});
@@ -23,17 +24,18 @@ const MentorSidebar = (() => {
     record.durationMs = durationMs;
     record.output = String(result.output ?? "").slice(0,64000);
     record.sessionLost = !!result.sessionLost;
+    cwdBySession.delete(key(record.target));
     render();
   }
   function render() {
     if(!list) return;
+    targetInfo.textContent=selected?selected.label+" · "+(selected.persistent?"Persistent":"Stateless"):"Target unavailable";
+    runButton.disabled=busy||!selected;
+    cwdButton.disabled=busy||!selected?.persistent;
+    cwdInfo.textContent=selected?(cwdBySession.get(key(selected))||"CWD unknown — check directory"):"CWD unavailable";
     const expanded=new Set([...list.querySelectorAll("details[open]")].map(d=>d.dataset.record));
     list.replaceChildren();
-    if(selected) {
-      const current = el("section");
-      current.append(el("strong","Selected target"),el("div",selected.label),el("small",selected.sessionId ? "Session "+selected.sessionId.slice(0,12) : "Stateless"));
-      list.append(current);
-    }
+
     const groups = new Map();
     for(const record of records) {
       const id = key(record.target);
@@ -48,7 +50,7 @@ const MentorSidebar = (() => {
         const details=el("details"), summary=el("summary",record.status+" · "+(record.durationMs === undefined ? "awaiting server" : record.durationMs+" ms"));
         details.dataset.record=String(record.localId);details.open=expanded.has(details.dataset.record);
         if(record.executionId) summary.textContent+=" · "+record.executionId.slice(0,8);
-        details.append(summary,el("small",new URL(record.page).pathname),el("pre",record.code));
+        details.append(summary,el("small",new Date(record.started).toLocaleTimeString()),el("pre",record.code));
         if(record.sessionLost) details.append(el("p","Session lost; next execution starts fresh."));
         if(record.output !== undefined) details.append(el("pre",record.output));
         if(record.status==="running" && record.executionId && selected && key(selected)===key(record.target) && record.page===location.href){
@@ -98,20 +100,60 @@ const MentorSidebar = (() => {
     } catch(err) {selected=null;}
     finally{refreshing=false;render();}
   }
+  async function runOwn(source,checkCwd=false){
+    if(busy||!source.trim())return;
+    busy=true;render();
+    const page=location.href;
+    let record;
+    try{
+      const target=await request({type:"target"});
+      if(page!==location.href)throw Error("Conversation changed");
+      if(checkCwd&&!target.persistent)throw Error("Persistent session required");
+      if(checkCwd)source=target.replId==="python"?"import os; print(os.getcwd())":"pwd -P";
+      const approval=await MentorExecution.open({target:{...target,autoInsert:false},source,isCurrent:()=>location.href===page});
+      if(!approval||page!==location.href)return;
+      record=begin({target,code:approval.code,page});
+      const id=identity(target);
+      let reply=await request({type:"execute",...id,code:approval.code,...(approval.timeoutSeconds!==undefined?{timeoutSeconds:approval.timeoutSeconds}:{})});
+      while(reply.running){
+        progress(record,reply);
+        await new Promise(resolve=>setTimeout(resolve,1000));
+        if(page!==location.href)throw Error("Conversation changed; execution continues on server");
+        reply=await request({type:"poll",...id,executionId:reply.executionId});
+      }
+      finish(record,reply.result,Date.now()-record.started);
+      if(checkCwd&&approval.code===source&&reply.result.status==="ok")cwdBySession.set(key(target),reply.result.output.trim());
+      notice.textContent=reply.result.status;
+      if(approval.autoInsert&&page===location.href&&typeof MentorSidebar.insertResult==="function")MentorSidebar.insertResult(MentorExecution.format({label:target.label,result:reply.result,code:approval.code,durationMs:Date.now()-record.started,modified:approval.code!==source,language:target.replId}));
+    }catch(err){
+      if(record)finish(record,{unconfirmed:true,output:String(err.message||err)},Date.now()-record.started);
+      notice.textContent=String(err.message||err);
+    }finally{busy=false;render();}
+  }
   function mount() {
     if(host?.isConnected) return;
     host=el("div"); host.style.cssText="position:fixed;right:12px;top:64px;z-index:2147483646;";
     shadow=host.attachShadow({mode:"closed"});
-    const style=el("style",":host{font:14px system-ui;color-scheme:light dark}button{font:inherit;cursor:pointer;background:Canvas;color:CanvasText;border:1px solid GrayText;border-radius:8px;padding:8px}aside{position:fixed;right:0;top:0;bottom:0;width:min(360px,90vw);box-sizing:border-box;background:Canvas;color:CanvasText;border-left:1px solid GrayText;padding:16px;overflow:auto;box-shadow:0 0 20px #0003}aside[hidden]{display:none}header{display:flex;justify-content:space-between;align-items:center}section{border:1px solid GrayText;border-radius:8px;padding:12px;margin:12px 0;overflow-wrap:anywhere}small{display:block;color:GrayText;margin:4px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px monospace;background:color-mix(in srgb,CanvasText 7%,Canvas);padding:8px}details{margin-top:10px}summary{cursor:pointer}");
+    const style=el("style",":host{font:14px system-ui;color-scheme:light dark}button{font:inherit;cursor:pointer;background:Canvas;color:CanvasText;border:1px solid GrayText;border-radius:8px;padding:8px}aside{position:fixed;right:0;top:0;bottom:0;width:min(420px,90vw);box-sizing:border-box;background:Canvas;color:CanvasText;border-left:1px solid GrayText;padding:16px;overflow:auto;box-shadow:0 0 20px #0003}aside[hidden]{display:none}header{display:flex;justify-content:space-between;align-items:center}section{border:1px solid GrayText;border-radius:8px;padding:12px;margin:12px 0;overflow-wrap:anywhere}small{display:block;color:GrayText;margin:4px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px monospace;background:color-mix(in srgb,CanvasText 7%,Canvas);padding:8px}details{margin-top:10px}summary{cursor:pointer}textarea{display:block;box-sizing:border-box;width:100%;min-height:96px;resize:vertical;margin:10px 0;padding:10px;border:1px solid GrayText;border-radius:8px;background:Canvas;color:CanvasText;font:13px monospace}button:disabled{opacity:.45;cursor:default}#unused{display:none}");
     const toggle=el("button","Mentor"); toggle.setAttribute("aria-expanded","false");
     panel=el("aside"); panel.hidden=true; panel.setAttribute("aria-label","Mentor execution monitor");
-    const header=el("header"), close=el("button","Close"), reload=el("button","Refresh target");
+    const header=el("header"), close=el("button","Close");
     header.append(el("strong","Mentor · Sessions"),close);
-    list=el("div"); panel.append(header,el("small","Current session · server and tab activity"),reload,list);
+    const session=el("section");
+    targetInfo=el("strong","Connecting…");cwdInfo=el("small","CWD unknown");cwdButton=el("button","Check directory");
+    session.append(targetInfo,cwdInfo,cwdButton);
+    const consoleBox=el("section");consoleBox.append(el("strong","Run command"));
+    editor=el("textarea");editor.placeholder="Enter a command…";editor.setAttribute("aria-label","Command to execute");editor.spellcheck=false;
+    runButton=el("button","Review & run");runButton.disabled=true;notice=el("small","");
+    consoleBox.append(editor,runButton,notice);
+    runButton.addEventListener("click",e=>{if(e.isTrusted)runOwn(editor.value);});
+    cwdButton.addEventListener("click",e=>{if(e.isTrusted)runOwn("pwd",true);});
+    for(const type of ["keydown","keypress","keyup","beforeinput","input","copy","cut","paste","compositionstart","compositionupdate","compositionend"])window.addEventListener(type,e=>{if(e.composedPath().includes(host)){e.stopImmediatePropagation();if(type==="keydown"&&!e.isComposing&&e.isTrusted&&(e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();runOwn(editor.value);}}},true);
+    list=el("div");panel.append(header,session,consoleBox,el("strong","Execution history"),list);
     function setOpen(open) {panel.hidden=!open;toggle.hidden=open;toggle.setAttribute("aria-expanded",String(open)); if(open) {render();refresh();timer=setInterval(refresh,2000);}else{clearInterval(timer);} }
     toggle.addEventListener("click",e=>{if(e.isTrusted)setOpen(true);});
     close.addEventListener("click",e=>{if(e.isTrusted){setOpen(false);toggle.focus();}});
-    reload.addEventListener("click",e=>{if(e.isTrusted)refresh();});
+
     shadow.append(style,toggle,panel);document.body.append(host);
   }
   if(typeof document!=="undefined") {
