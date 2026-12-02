@@ -91,6 +91,10 @@
       });
     }
   }
-  let scheduled=false;new MutationObserver(()=>{if(!scheduled){scheduled=true;requestAnimationFrame(()=>{scheduled=false;scan();});}}).observe(document.body,{childList:true,subtree:true});scan();
+  function start(){
+    let scheduled=false;new MutationObserver(()=>{if(!scheduled){scheduled=true;requestAnimationFrame(()=>{scheduled=false;scan();});}}).observe(document.body,{childList:true,subtree:true});scan();
+  }
+  if (document.body) start();
+  else document.addEventListener("DOMContentLoaded", start, {once:true});
 })();
 

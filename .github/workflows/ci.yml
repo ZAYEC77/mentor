@@ -25,6 +25,9 @@ jobs:
       - name: Extension regression tests
         run: node --test tests/*.test.js
       - run: node --test tests/content-dom.test.cjs
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/editor_browser.py
       - run: docker build -t mentor-ci server
       - name: Smoke test restricted container
         run: |
