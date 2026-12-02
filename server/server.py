@@ -8,7 +8,7 @@ import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from sessions import SessionStore
+from sessions import SessionStore, runner_env, TIMEOUT
 
 SESSIONS = SessionStore()
 
@@ -21,11 +21,11 @@ def execute(target, code):
     with tempfile.TemporaryFile() as output:
         proc = subprocess.Popen(TARGETS[target][1] + [code], stdout=output,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                start_new_session=True, env={"PATH": "/usr/local/bin:" + os.defpath, "LANG": "C.UTF-8"},
+                                start_new_session=True, env=runner_env(),
                                 cwd=os.environ.get("MENTOR_WORKDIR", "/tmp"))
         status = "ok"
         try:
-            if proc.wait(timeout=15):
+            if proc.wait(timeout=TIMEOUT):
                 status = "error"
         except subprocess.TimeoutExpired:
             status = "timeout"
