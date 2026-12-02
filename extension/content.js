@@ -44,9 +44,9 @@
         try{
           const target=await request({type:"target"});
           if(!target.persistent)throw Error("Persistent mode is unavailable");
-          if(!await MentorExecution.open({target,reset:true}))return;
+          if(!await MentorExecution.open({target,reset:true,isCurrent:()=>location.href===page&&eligible(block)}))return;
           if(location.href!==page||!eligible(block))throw Error("Conversation changed");
-          await request({type:"reset",serverId:target.serverId,replId:target.replId,sessionId:target.sessionId});
+          await request({type:"reset",serverId:target.serverId,replId:target.replId,sessionId:target.sessionId,targetVersion:target.targetVersion});
           status.textContent="Session reset";
         }catch(e){status.textContent=e.message;}finally{reset.disabled=false;run.disabled=false;}
       });
@@ -64,12 +64,17 @@
           if(!eligible(block)||!liveCode)throw Error("Code block unavailable");
           const source=block.closest('[data-chatgpt-copy-code]')?.getAttribute('data-chatgpt-copy-code') ?? liveCode.textContent;
           if(!source.trim())throw Error("Empty code block");
-          const approval=await MentorExecution.open({target,source});
+          const approval=await MentorExecution.open({target,source,isCurrent:()=>location.href===page&&eligible(block)&&bar.isConnected});
           if(!approval)return;
           if(location.href!==page||!eligible(block))throw Error("Conversation changed");
           status.textContent="Running…";
           const started=performance.now();
-          const {result,label}=await request({type:"execute",serverId:target.serverId,replId:target.replId,sessionId:target.sessionId,code:approval.code});
+          let result, label=target.label;
+          try {
+            ({result,label}=await request({type:"execute",serverId:target.serverId,replId:target.replId,sessionId:target.sessionId,targetVersion:target.targetVersion,code:approval.code}));
+          } catch (error) {
+            result={status:"request failed",output:String(error.message||error),unconfirmed:true};
+          }
           const durationMs=Math.round(performance.now()-started);
           const text=MentorExecution.format({label,result,code:approval.code,durationMs,modified:approval.code!==source,language:({bash:"bash",python:"python",zsh:"zsh"})[target.replId]||""});
           status.textContent=result.status;
