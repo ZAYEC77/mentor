@@ -161,7 +161,7 @@ async fn cancel_execution(State(a):State<Arc<App>>,h:HeaderMap,Path(id):Path<Str
 async fn list_executions(State(a):State<Arc<App>>,h:HeaderMap)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
  let jobs=a.jobs.lock().await;
- let items:Vec<Value>=jobs.values().map(|j|{let mut v=j.clone();v.as_object_mut().unwrap().remove("output");v}).collect();
+ let items:Vec<Value>=jobs.values().map(|j|{let mut v=j.clone();v.as_object_mut().unwrap().remove("output");v.as_object_mut().unwrap().remove("code");v}).collect();
  Json(json!({"executions":items})).into_response()
 }
 #[derive(Deserialize)]struct Reset{session_id:String}
