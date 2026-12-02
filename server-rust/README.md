@@ -9,3 +9,7 @@ For systemd user services use ExecStart=/absolute/path/mentor-server --config /a
 Docker, SSH, Zsh and Windows are not implemented in this initial version.
 
 Set `login_shell = true` in the TOML configuration to start Bash as a login shell, loading system and user login profiles. Default is false. Profiles can modify PATH, cwd and output; use only trusted profiles. Python is unaffected.
+
+## Web terminal
+
+Open `/terminal` on the same server address and enter the server token. Select an existing persistent session from recent executions, or create a new session. The console uses the same execution API and interpreter state as the extension, with live polling and cancellation. The most recent 20 executions are rendered; command text and output are held in the bounded in-memory execution registry, not persisted. The browser keeps the token in memory only. The page is embedded in the binary and has no external assets. This is a command-oriented REPL viewer, not a PTY: interactive stdin, terminal resize and full-screen applications are not supported. Only use on a trusted network.
