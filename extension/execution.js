@@ -14,7 +14,7 @@ const MentorExecution = (() => {
       (Number.isInteger(result.exitCode) ? "Exit code: " + result.exitCode + "\n" : "") +
       (modified ? "Command edited before execution\n" : "") +
       (flags.length ? flags.join("; ") + "\n" : "") +
-      "\nExecuted code:\n" + fence(code, language) + "\n\nOutput:\n" + fence(result.output, "text") + "\n";
+      (result.unconfirmed ? "\nExecution outcome unknown; do not retry automatically.\n\nRequested code:\n" : "\nExecuted code:\n") + fence(code, language) + (result.unconfirmed ? "\n\nRequest error:\n" : "\n\nOutput:\n") + fence(result.output, "text") + "\n";
   }
   let active = false;
   function open({target, source = "", reset = false, isCurrent = () => true}) {
