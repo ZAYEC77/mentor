@@ -165,6 +165,35 @@ async fn list_executions(State(a):State<Arc<App>>,h:HeaderMap)->Response{
  Json(json!({"executions":items})).into_response()
 }
 #[derive(Deserialize)]struct Reset{session_id:String}
+fn process_cwd(pid:i32)->Option<String>{
+ #[cfg(target_os="linux")]
+ {std::fs::read_link(format!("/proc/{pid}/cwd")).ok().map(|p|p.to_string_lossy().into_owned())}
+ #[cfg(target_os="macos")]
+ {
+  // proc_pidinfo(PROC_PIDVNODEPATHINFO) includes the current directory.
+  let mut info:libc::proc_vnodepathinfo=unsafe{std::mem::zeroed()};
+  let size=std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
+  let n=unsafe{libc::proc_pidinfo(pid,libc::PROC_PIDVNODEPATHINFO,0,(&mut info as *mut libc::proc_vnodepathinfo).cast(),size)};
+  if n!=size{return None;}
+  let bytes=info.pvi_cdir.vip_path.iter().map(|&c|c as u8).take_while(|&c|c!=0).collect::<Vec<_>>();
+  if bytes.is_empty(){None}else{Some(String::from_utf8_lossy(&bytes).into_owned())}
+ }
+ #[cfg(not(any(target_os="linux",target_os="macos")))]
+ {let _=pid;None}
+}
+async fn session_metadata(State(a):State<Arc<App>>,h:HeaderMap,Path(id):Path<String>)->Response{
+ if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
+ if !valid_id(&id){return error(StatusCode::BAD_REQUEST,"Invalid session");}
+ let map=a.sessions.lock().await;
+ let Some(slot)=map.get(&id)else{return Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response();};
+ match slot.try_lock(){
+  Ok(mut guard)=>match guard.as_mut(){
+   Some(s) if s.child.try_wait().ok().flatten().is_none()=>Json(json!({"status":"idle","pid":s.pid,"cwd":process_cwd(s.pid),"repl_id":s.target})).into_response(),
+   _=>Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response()
+  },
+  Err(_)=>Json(json!({"status":"running","pid":null,"cwd":null})).into_response()
+ }
+}
 async fn reset(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
  let Ok(r)=serde_json::from_slice::<Reset>(&body)else{return error(StatusCode::BAD_REQUEST,"Invalid session");};
@@ -184,7 +213,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
  eprintln!("Mentor listening on {}",listener.local_addr()?);eprintln!("Mentor token: {token}");
  let a=Arc::new(App{config,token,sessions:Mutex::new(HashMap::new()),stateless:Semaphore::new(1),jobs:Mutex::new(HashMap::new()),controls:Mutex::new(HashMap::new())});
  let reaper=a.clone();tokio::spawn(async move{loop{tokio::time::sleep(Duration::from_secs(30)).await;let mut map=reaper.sessions.lock().await;map.retain(|_,slot|match slot.try_lock(){Ok(g)=>g.as_ref().map(|s|s.last.elapsed()<Duration::from_secs(reaper.config.idle_seconds)).unwrap_or(false),Err(_)=>true});}});
- let app=Router::new().route("/v1/repls",get(repls)).route("/v1/execute",post(execute)).route("/v1/executions",get(list_executions).post(start_execution)).route("/v1/executions/:id",get(execution_status)).route("/v1/executions/:id/cancel",post(cancel_execution)).route("/v1/sessions/reset",post(reset)).layer(DefaultBodyLimit::max(400000)).with_state(a.clone());
+ let app=Router::new().route("/v1/repls",get(repls)).route("/v1/execute",post(execute)).route("/v1/executions",get(list_executions).post(start_execution)).route("/v1/executions/:id",get(execution_status)).route("/v1/executions/:id/cancel",post(cancel_execution)).route("/v1/sessions/reset",post(reset)).route("/v1/sessions/:id",get(session_metadata)).layer(DefaultBodyLimit::max(400000)).with_state(a.clone());
  axum::serve(listener,app).with_graceful_shutdown(async{let mut term=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");tokio::select!{_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}}).await?;
  a.sessions.lock().await.clear();Ok(())
 }
