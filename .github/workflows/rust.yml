@@ -15,7 +15,7 @@ jobs:
       - run: cargo test --manifest-path server-rust/Cargo.toml
       - run: |
           cargo build --manifest-path server-rust/Cargo.toml
-          server-rust/target/debug/mentor-server > /tmp/mentor.log 2>&1 &
+          server-rust/target/debug/mentor-server --config server-rust/mentor.example.toml > /tmp/mentor.log 2>&1 &
           pid=$!
           trap 'kill "$pid"; rm -f /tmp/mentor.log' EXIT
           for i in $(seq 1 50); do

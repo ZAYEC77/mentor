@@ -1,3 +1,4 @@
+mod setup;
 use axum::{body::Bytes,extract::{State,DefaultBodyLimit,Path},http::{HeaderMap,StatusCode},response::{Response,IntoResponse},routing::{get,post},Json,Router};
 use clap::Parser;
 use rand::{rngs::OsRng,RngCore};
@@ -205,7 +206,7 @@ async fn reset(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{
 #[tokio::main]
 async fn main()->Result<(),Box<dyn std::error::Error>>{
  if unsafe{libc::geteuid()}==0{return Err("Do not run Mentor as root".into());}
- let args=Args::parse();let config:Config=match args.config{Some(p)=>toml::from_str(&std::fs::read_to_string(p)?)?,None=>Config::default()};
+ let args=Args::parse();let config:Config=match args.config{Some(p)=>toml::from_str(&std::fs::read_to_string(p)?)?,None=>setup::interactive()?};
  if config.timeout_seconds==0||config.timeout_seconds>1800||config.idle_seconds==0{return Err("Invalid timeout (1..1800 seconds) or idle interval".into());}
  if !config.workdir.is_dir(){return Err("Invalid workdir".into());}
  let token=match std::env::var("MENTOR_TOKEN"){Ok(s) if s.len()>=32=>s,Ok(_)=>return Err("MENTOR_TOKEN must be at least 32 characters".into()),Err(std::env::VarError::NotPresent)=>random_hex(),Err(e)=>return Err(e.into())};
