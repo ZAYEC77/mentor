@@ -1,5 +1,5 @@
 bind = "127.0.0.1:8090"
 workdir = "/tmp"
-inherit_env = false
-timeout_seconds = 15
+inherit_env = true
+timeout_seconds = 300
 idle_seconds = 1800
