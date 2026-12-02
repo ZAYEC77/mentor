@@ -27,6 +27,17 @@ class PersistentTests(unittest.TestCase):
             self.assertEqual(bash_args(), ["bash", "--login"])
             self.assertEqual(self.store.run("bash", self.b, "shopt -q login_shell")["status"], "ok")
 
+    def test_session_metadata(self):
+        self.assertEqual(self.store.metadata(self.a)["status"], "not_started")
+        self.store.run("bash", self.a, "cd /")
+        info = self.store.metadata(self.a)
+        self.assertEqual(info["status"], "idle")
+        self.assertGreater(info["pid"], 0)
+        self.assertEqual(info["cwd"], "/")
+        self.assertEqual(info["repl_id"], "bash")
+        self.store.reset(self.a)
+        self.assertEqual(self.store.metadata(self.a)["status"], "not_started")
+
     def test_bash_state(self):
         self.store.run("bash", self.a, "x=42\ncd /")
         result = self.store.run("bash", self.a, 'printf "%s:%s" "$x" "$PWD"')
