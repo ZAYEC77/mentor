@@ -18,3 +18,11 @@ test("record reflects edited command and failure", () => {
   assert.ok(text.includes(fence("oops","text")));
   assert.ok(text.includes("Session lost"));
 });
+
+test("transport errors do not claim execution", () => {
+  const text = format({label:"test",code:"echo hi",durationMs:25,result:{status:"request failed",output:"network error",unconfirmed:true}});
+  assert.match(text,/Execution outcome unknown/);
+  assert.match(text,/Requested code:/);
+  assert.match(text,/Request error:/);
+  assert.doesNotMatch(text,/Executed code:/);
+});
