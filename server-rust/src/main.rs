@@ -193,6 +193,14 @@ mod tests{
  use super::*;
  #[test]fn tokens_and_ids(){let a=random_hex();assert!(valid_id(&a));assert_ne!(a,random_hex());assert!(!valid_id("abc"));}
  #[test]fn bounded_output(){let mut out=vec![];let mut truncated=false;append(&mut out,&vec![0;LIMIT+1],&mut truncated);assert_eq!(out.len(),LIMIT);assert!(truncated);}
+ #[tokio::test]async fn login_shell_opt_in(){
+  let mut config=Config::default();
+  let mut regular=Session::spawn("bash",&config).unwrap();
+  assert_eq!(regular.run("shopt -q login_shell",5).await.0["status"],"error");
+  config.login_shell=true;
+  let mut login=Session::spawn("bash",&config).unwrap();
+  assert_eq!(login.run("shopt -q login_shell",5).await.0["status"],"ok");
+ }
  #[tokio::test]async fn persistent_bash(){let mut s=Session::spawn("bash",&Config::default()).unwrap();assert_eq!(s.run("x=42",5).await.0["status"],"ok");assert_eq!(s.run("echo $x",5).await.0["output"],"42\n");}
  #[tokio::test]async fn bash_quoting_without_external_tools(){
   let mut s=Session::spawn("bash",&Config::default()).unwrap();
