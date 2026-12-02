@@ -11,9 +11,11 @@ async function handle(m, sender) {
   if (persistent && !sessionSalt) throw Error("Open Mentor popup to initialize sessions.");
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([sessionSalt,server.id,repl.id,scope,sessionEpoch])));
   const sessionId = persistent ? Array.from(new Uint8Array(bytes), b=>b.toString(16).padStart(2,"0")).join("") : null;
-  const target = {sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
+  const configBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([server.url,server.name,repl.name,persistent])));
+  const targetVersion = Array.from(new Uint8Array(configBytes), b=>b.toString(16).padStart(2,"0")).join("");
+  const target = {targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
   if (m.type === "target") return target;
-  if (!["execute","reset"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId) throw Error("Target changed; try again.");
+  if (!["execute","reset"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId || m.targetVersion !== targetVersion) throw Error("Target changed; try again.");
   if (m.type === "reset" && !persistent) throw Error("No persistent session");
   if (m.type === "execute" && (typeof m.code !== "string" || !m.code.trim() || m.code.length > 65536)) throw Error("Invalid or oversized code.");
   const url = new URL(server.url);
