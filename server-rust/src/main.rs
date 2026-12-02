@@ -37,6 +37,8 @@ struct Args{#[arg(long)]config:Option<PathBuf>}
 struct Config{bind:String,workdir:PathBuf,inherit_env:bool,timeout_seconds:u64,idle_seconds:u64}
 impl Default for Config{fn default()->Self{Self{bind:"127.0.0.1:8090".into(),workdir:"/tmp".into(),inherit_env:false,timeout_seconds:15,idle_seconds:1800}}}
 fn random_hex()->String{let mut b=[0u8;32];OsRng.fill_bytes(&mut b);b.iter().map(|b|format!("{b:02x}")).collect()}
+// Quote source as one shell word, preserving every newline and metacharacter.
+fn shell_quote(code:&str)->String{format!("'{}'",code.replace('\'',"'\\''"))}
 struct Session{child:Child,pid:i32,input:ChildStdin,output:ChildStdout,target:String,last:Instant}
 impl Drop for Session{fn drop(&mut self){unsafe{libc::kill(-self.pid,libc::SIGKILL);}let _=self.child.start_kill();}}
 impl Session{
@@ -50,8 +52,8 @@ impl Session{
   Ok(Self{child,pid,input,output,target:target.into(),last:Instant::now()})
  }
  async fn run(&mut self,code:&str,seconds:u64)->(Value,bool){
-  let marker=format!("MENTOR_{}",random_hex());let encoded=STANDARD.encode(code);
-  let command=if self.target=="python"{format!("{marker} {encoded}\n")}else{format!("eval \"$(printf %s '{encoded}' | base64 -d)\"; printf '\\n{marker}:%s\\n' \"$?\"\n")};
+  let marker=format!("MENTOR_{}",random_hex());
+  let command=if self.target=="python"{format!("{marker} {}\n",STANDARD.encode(code))}else{format!("builtin eval {}; builtin printf '\\n{marker}:%s\\n' \"$?\"\n",shell_quote(code))};
   let mut captured=Vec::new();let mut pending=Vec::new();let mut truncated=false;let prefix=format!("\n{marker}:");
   let result=tokio::time::timeout(Duration::from_secs(seconds),async{
    let input=&mut self.input;let output=&mut self.output;
@@ -137,5 +139,24 @@ mod tests{
  #[test]fn tokens_and_ids(){let a=random_hex();assert!(valid_id(&a));assert_ne!(a,random_hex());assert!(!valid_id("abc"));}
  #[test]fn bounded_output(){let mut out=vec![];let mut truncated=false;append(&mut out,&vec![0;LIMIT+1],&mut truncated);assert_eq!(out.len(),LIMIT);assert!(truncated);}
  #[tokio::test]async fn persistent_bash(){let mut s=Session::spawn("bash",&Config::default()).unwrap();assert_eq!(s.run("x=42",5).await.0["status"],"ok");assert_eq!(s.run("echo $x",5).await.0["output"],"42\n");}
+ #[tokio::test]async fn bash_quoting_without_external_tools(){
+  let mut s=Session::spawn("bash",&Config::default()).unwrap();
+  assert_eq!(s.run("PATH=/nonexistent",5).await.0["status"],"ok");
+  let code=r#"value="it's literal: \$HOME"
+printf '%s\n' "$value"
+printf '%s\n' '$(not-a-command) ; *'
+cat_placeholder='unused'
+"#;
+  let (v,lost)=s.run(code,5).await;
+  assert!(!lost);
+  assert_eq!(v["status"],"ok");
+  assert_eq!(v["output"],"it's literal: $HOME\n$(not-a-command) ; *\n");
+  assert_eq!(s.run("printf '%s' \"$value\"",5).await.0["output"],"it's literal: $HOME");
+  assert_eq!(s.run("false",5).await.0["exit_code"],1);
+  assert_eq!(s.run("printf '%s' 'still alive'",5).await.0["output"],"still alive");
+  let (v,lost)=s.run("printf '%s\\n' 'Привіт'\n# trailing comment\n",5).await;
+  assert!(!lost);
+  assert_eq!(v["output"],"Привіт\n");
+ }
  #[tokio::test]async fn persistent_python(){let mut s=Session::spawn("python",&Config::default()).unwrap();assert_eq!(s.run("x=42",5).await.0["status"],"ok");assert_eq!(s.run("x+1",5).await.0["output"],"43\n");}
 }
