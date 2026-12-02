@@ -17,7 +17,7 @@ const MentorExecution = (() => {
       "\nExecuted code:\n" + fence(code, language) + "\n\nOutput:\n" + fence(result.output, "text") + "\n";
   }
   let active = false;
-  function open({target, source = "", reset = false}) {
+  function open({target, source = "", reset = false, isCurrent = () => true}) {
     if (active) return Promise.resolve(null);
     active = true;
     const previous = document.activeElement;
@@ -33,7 +33,7 @@ const MentorExecution = (() => {
       : '<h2 id="mentor-title">Execute with Mentor</h2><p id="target"></p><div class="row"><label for="code">Code to execute</label><button id="restore" class="restore">Restore original</button></div><textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" autofocus></textarea><div class="row"><small id="count"></small><small>Ctrl / Cmd + Enter to execute</small></div><label class="check"><input type="checkbox" id="auto"> Insert code and output into composer</label><div class="footer"><button id="cancel">Cancel</button><button id="execute" class="primary">Execute</button></div>';
     shadow.append(style, dialog);
     const $ = id => dialog.querySelector("#" + id);
-    $("target").textContent = target.label + (target.persistent ? " · Persistent session" : " · Stateless");
+    $("target").textContent = target.label + " · " + target.url + (target.persistent ? " · Persistent session" : " · Stateless");
     const editor = $("code");
     if (editor) {
       editor.value = source;
@@ -51,15 +51,19 @@ const MentorExecution = (() => {
     }
     return new Promise(resolve => {
       let settled = false;
+      let observer, timer;
       const finish = value => {
         if (settled) return;
         settled = true;
-        dialog.close(); host.remove(); active = false;
+        observer?.disconnect(); clearInterval(timer);
+        active = false;
+        if (dialog.open) dialog.close(); host.remove();
         if (previous?.isConnected) previous.focus();
         resolve(value);
       };
       const approve = e => {
         if (!e.isTrusted || $("execute").disabled) return;
+        if (!host.isConnected || !isCurrent()) {finish(null); return;}
         finish(reset ? true : {code: editor.value, autoInsert: $("auto").checked});
       };
       $("execute").addEventListener("click", approve);
@@ -71,8 +75,14 @@ const MentorExecution = (() => {
         if (!reset && (e.ctrlKey || e.metaKey) && e.key === "Enter") {e.preventDefault(); approve(e);}
       });
       dialog.addEventListener("keyup", e => e.stopPropagation());
-      document.body.append(host);
-      try {dialog.showModal();} catch (e) {finish(null);}
+      try {
+        document.body.append(host);
+        dialog.showModal();
+        const check = () => {if (!host.isConnected || !dialog.open || !isCurrent()) finish(null);};
+        observer = new MutationObserver(check);
+        observer.observe(document.documentElement, {childList:true, subtree:true});
+        timer = setInterval(check, 250);
+      } catch (e) {finish(null);}
     });
   }
   return {fence, format, open};
