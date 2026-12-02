@@ -75,7 +75,15 @@
           const started=performance.now();
           let result, label=target.label;
           try {
-            ({result,label}=await request({type:"execute",serverId:target.serverId,replId:target.replId,sessionId:target.sessionId,targetVersion:target.targetVersion,code:approval.code}));
+            const identity={serverId:target.serverId,replId:target.replId,sessionId:target.sessionId,targetVersion:target.targetVersion};
+            let reply=await request({type:"execute",...identity,code:approval.code});
+            while(reply.running){
+              status.textContent="Running · "+reply.executionId.slice(0,8);
+              await new Promise(resolve=>setTimeout(resolve,1000));
+              if(location.href!==page) throw Error("Conversation changed; execution continues on server");
+              reply=await request({type:"poll",...identity,executionId:reply.executionId});
+            }
+            ({result,label}=reply);
           } catch (error) {
             result={status:"request failed",output:String(error.message||error),unconfirmed:true};
           }
