@@ -17,7 +17,11 @@
     return document.execCommand("insertText",false,text);
   }
   // Only decorate submitted messages, never the composer or an inline editor.
-  const messageSelector='[data-message-author-role]';
+  const messageSelector=[
+    '[data-message-author-role]',
+    '[data-chatgpt-assistant-response]',
+    '[data-markdown-text-style="assistant-message"]'
+  ].join(', ');
   const editorSelector='[contenteditable]:not([contenteditable="false"]), [data-composer-markdown], #prompt-textarea, textarea, [role="textbox"], form';
   function eligible(block){
     return block.isConnected && !!block.closest(messageSelector) &&
