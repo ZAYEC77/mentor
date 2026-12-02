@@ -24,6 +24,7 @@ jobs:
           python -m json.tool extension/manifest.json > /dev/null
       - name: Extension regression tests
         run: node --test tests/*.test.js
+      - run: node --test tests/content-dom.test.cjs
       - run: docker build -t mentor-ci server
       - name: Smoke test restricted container
         run: |
