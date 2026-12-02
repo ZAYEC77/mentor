@@ -24,8 +24,8 @@ function updateOptions(){
  }
  $("session").value=selected;
  $("sessioninfo").textContent=selected?"Session ID: "+selected:"No session selected";
- $("run").disabled=busy||!selected||!!active;
- $("stop").disabled=!active;
+ $("run").disabled=busy||!selected||!!active||!verified;
+ $("stop").disabled=!active||!verified;
  $("new").disabled=busy;
  $("repl").disabled=busy;
  $("session").disabled=busy;
@@ -42,13 +42,13 @@ function render(jobs){
  }
  node.replaceChildren(fragment);node.scrollTop=pinned?node.scrollHeight:scroll;
 }
-let refreshing=false;
+let refreshing=false, revision=0, verified=false;
 async function refresh(){
  if(!token||refreshing)return;
- refreshing=true;const g=generation;
+ refreshing=true;const g=generation, rev=revision;
  try{
   const {executions}=await api("executions");
-  if(g!==generation)return;
+  if(g!==generation||rev!==revision)return;
   for(const j of executions)addSession(j.session_id,j.repl_id);
   if(preferred&&!localSessions.has(preferred)&&["bash","python"].includes(preferredRepl))addSession(preferred,preferredRepl);
   if(preferred&&localSessions.has(preferred)){$("repl").value=localSessions.get(preferred);selected=preferred;preferred=null;}
@@ -59,9 +59,9 @@ async function refresh(){
   if(!busy)active=jobs.find(j=>j.status==="running")?.execution_id||null;
   // Load bounded snapshots for the most recent commands, including active output.
   const snapshots=await Promise.all(jobs.slice(-20).map(j=>api("executions/"+j.execution_id).catch(()=>j)));
-  if(g!==generation||id!==selected||repl!==$("repl").value)return;
-  render(snapshots);status("Connected");updateOptions();
- }catch(e){if(g===generation)status(e.message+" · reconnecting");}
+  if(g!==generation||rev!==revision||id!==selected||repl!==$("repl").value)return;
+  render(snapshots);verified=true;status("Connected");updateOptions();
+ }catch(e){if(g===generation){verified=false;status(e.message+" · reconnecting");updateOptions();}}
  finally{refreshing=false;}
 }
 $("connect").onclick=async()=>{
@@ -70,21 +70,21 @@ $("connect").onclick=async()=>{
  try{const {repls}=await api("repls");if(!Array.isArray(repls))throw Error("Invalid server response");
   $("token").value="";$("login").hidden=true;$("console").hidden=false;
   $("timeout").value=repls.find(r=>r.id==="bash")?.default_timeout_seconds||300;
-  status("Connected");await refresh();timer=setInterval(refresh,1500);
+  const g=generation;status("Connected");await refresh();if(g===generation&&token)timer=setInterval(refresh,1500);
  }catch(e){token="";status(e.message);}finally{$("connect").disabled=false;}
 };
-$("disconnect").onclick=()=>{generation++;clearInterval(timer);timer=null;token="";selected="";active=null;busy=false;localSessions.clear();$("transcript").replaceChildren();$("code").value="";$("console").hidden=true;$("login").hidden=false;status("Disconnected");};
-$("repl").onchange=()=>{selected="";active=null;render([]);updateOptions();refresh();};
-$("session").onchange=()=>{selected=$("session").value;active=null;render([]);updateOptions();refresh();};
-$("new").onclick=()=>{const id=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");addSession(id,$("repl").value);selected=id;active=null;render([]);updateOptions();};
+$("disconnect").onclick=()=>{generation++;revision++;verified=false;clearInterval(timer);timer=null;token="";selected="";active=null;busy=false;localSessions.clear();$("transcript").replaceChildren();$("code").value="";$("console").hidden=true;$("login").hidden=false;status("Disconnected");};
+$("repl").onchange=()=>{revision++;verified=false;selected="";active=null;render([]);updateOptions();refresh();};
+$("session").onchange=()=>{revision++;verified=false;selected=$("session").value;active=null;render([]);updateOptions();refresh();};
+$("new").onclick=()=>{revision++;verified=false;const id=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");addSession(id,$("repl").value);selected=id;active=null;render([]);updateOptions();refresh();};
 async function run(){
  const code=$("code").value, timeout=Number($("timeout").value), id=selected, repl=$("repl").value,g=generation;
- if(busy||active||!validId(id)||!code.trim()||code.length>65536||!Number.isInteger(timeout)||timeout<1||timeout>1800)return;
+ if(busy||active||!verified||!validId(id)||!code.trim()||code.length>65536||!Number.isInteger(timeout)||timeout<1||timeout>1800)return;
  if(!confirm("Execute this command in "+repl+" session "+id.slice(0,12)+"?"))return;
- busy=true;updateOptions();
+ revision++;busy=true;verified=false;updateOptions();
  try{const job=await api("executions",{repl_id:repl,session_id:id,code,timeout_seconds:timeout});if(g!==generation)return;active=job.execution_id;$("code").value="";status("Execution started");}
  catch(e){if(g===generation)status(e.message+" · outcome unknown; do not retry automatically");}
- finally{if(g===generation){busy=false;updateOptions();refresh();}}
+ finally{if(g===generation){revision++;busy=false;updateOptions();refresh();}}
 }
 $("run").onclick=run;
 $("code").onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();run();}};
