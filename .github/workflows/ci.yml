@@ -1,0 +1,36 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m unittest discover -s server -p 'test_*.py' -v
+      - run: |
+          for file in extension/*.js; do node --check "$file" || exit 1; done
+          python -m json.tool extension/manifest.json > /dev/null
+      - run: docker build -t mentor-ci server
+      - name: Smoke test restricted container
+        run: |
+          token=$(python -c 'import secrets; print(secrets.token_hex(32))')
+          echo "::add-mask::$token"
+          docker run -d --name mentor-ci --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 256m --cpus 1 -e MENTOR_TOKEN="$token" -p 127.0.0.1:18080:8080 mentor-ci
+          MENTOR_TEST_TOKEN="$token" MENTOR_TEST_URL=http://127.0.0.1:18080 python server/smoke.py
+      - name: Container logs and cleanup
+        if: always()
+        run: |
+          docker logs mentor-ci || true
+          docker rm -f mentor-ci || true

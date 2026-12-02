@@ -49,7 +49,7 @@ class Session:
                 else ["bash", "--noprofile", "--norc"])
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, start_new_session=True,
-                                     env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+                                     env={"PATH": "/usr/local/bin:" + os.defpath, "LANG": "C.UTF-8"},
                                      cwd=os.environ.get("MENTOR_WORKDIR", "/tmp"), bufsize=0)
 
     def close(self):
