@@ -185,8 +185,8 @@ async fn session_metadata(State(a):State<Arc<App>>,h:HeaderMap,Path(id):Path<Str
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
  if !valid_id(&id){return error(StatusCode::BAD_REQUEST,"Invalid session");}
  let map=a.sessions.lock().await;
- let Some(slot)=map.get(&id)else{return Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response();};
- match slot.try_lock(){
+ let Some(slot)=map.get(&id).cloned()else{return Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response();};
+ match slot.try_lock_owned(){
   Ok(mut guard)=>match guard.as_mut(){
    Some(s)=>{if matches!(s.child.try_wait(),Ok(None)){Json(json!({"status":"idle","pid":s.pid,"cwd":process_cwd(s.pid),"repl_id":s.target})).into_response()}else{Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response()}},
    _=>Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response()
