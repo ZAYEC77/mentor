@@ -11,20 +11,21 @@ async function handle(m, sender) {
   if (persistent && !sessionSalt) throw Error("Open Mentor popup to initialize sessions.");
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([sessionSalt,server.id,repl.id,scope,sessionEpoch])));
   const sessionId = persistent ? Array.from(new Uint8Array(bytes), b=>b.toString(16).padStart(2,"0")).join("") : null;
-  const configBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([server.url,server.name,repl.name,persistent,repl.async_execution===true])));
+  const configBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([server.url,server.name,repl.name,persistent,repl.async_execution===true,repl.default_timeout_seconds,repl.max_timeout_seconds])));
   const targetVersion = Array.from(new Uint8Array(configBytes), b=>b.toString(16).padStart(2,"0")).join("");
-  const target = {asyncExecution:repl.async_execution===true,targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
+  const target = {defaultTimeout:repl.default_timeout_seconds??null,maxTimeout:repl.max_timeout_seconds??null,asyncExecution:repl.async_execution===true,targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
   if (m.type === "target") return target;
   if (!["execute","reset","poll","cancel"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId || m.targetVersion !== targetVersion) throw Error("Target changed; try again.");
   if (m.type === "reset" && !persistent) throw Error("No persistent session");
   if (m.type === "execute" && (typeof m.code !== "string" || !m.code.trim() || m.code.length > 65536)) throw Error("Invalid or oversized code.");
+  if (m.type==="execute" && m.timeoutSeconds!==undefined && (!target.asyncExecution || !Number.isInteger(m.timeoutSeconds) || m.timeoutSeconds<1 || m.timeoutSeconds>(target.maxTimeout||0))) throw Error("Invalid execution timeout");
   const url = new URL(server.url);
   if (!["http:","https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error("Invalid server URL.");
   if (["poll","cancel"].includes(m.type) && (!target.asyncExecution || !/^[a-f0-9]{64}$/.test(m.executionId))) throw Error("Invalid execution ID");
   const endpoint=m.type==="cancel"?"/v1/executions/"+m.executionId+"/cancel":m.type==="poll"?"/v1/executions/"+m.executionId:m.type==="reset"?"/v1/sessions/reset":target.asyncExecution?"/v1/executions":"/v1/execute";
   const response = await fetch(server.url.replace(/\/$/,"")+endpoint, {
     method:m.type==="poll"?"GET":"POST", headers:{"Content-Type":"application/json","Authorization":"Bearer "+server.token},
-    body:["poll","cancel"].includes(m.type)?undefined:JSON.stringify({repl_id:repl.id,code:m.code,...(persistent?{session_id:sessionId}:{})}), redirect:"error", credentials:"omit",
+    body:["poll","cancel"].includes(m.type)?undefined:JSON.stringify({repl_id:repl.id,code:m.code,...(m.type==="execute"&&m.timeoutSeconds!==undefined?{timeout_seconds:m.timeoutSeconds}:{}),...(persistent?{session_id:sessionId}:{})}), redirect:"error", credentials:"omit",
     signal:AbortSignal.timeout(25000)
   });
   if (!response.ok) throw Error("REPL server HTTP "+response.status);
