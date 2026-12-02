@@ -5,7 +5,7 @@ const vm = require("node:vm");
 const {webcrypto} = require("node:crypto");
 const source = fs.readFileSync(require.resolve("../extension/background.js"), "utf8");
 
-function harness() {
+function harness(responder = () => ({status:"ok",output:"hello",exit_code:0})) {
   let listener;
   const calls = [];
   const state = {
@@ -15,7 +15,7 @@ function harness() {
   const chrome = {runtime:{id:"mentor",onMessage:{addListener(fn){listener=fn;}}},
     storage:{local:{setAccessLevel:async()=>{},get:async()=>structuredClone(state)}}};
   vm.runInNewContext(source,{chrome,crypto:webcrypto,TextEncoder,TextDecoder,URL,AbortSignal,
-    fetch:async (url,options)=>{calls.push({url,options});return new Response(JSON.stringify({status:"ok",output:"hello",exit_code:0}));}});
+    fetch:async (url,options)=>{calls.push({url,options});return new Response(JSON.stringify(responder(url,options)));}});
   const sender={id:"mentor",tab:{id:1},frameId:0,url:"https://chatgpt.com/c/test"};
   const send=(m,s=sender)=>new Promise(resolve=>listener(m,s,resolve));
   return {state,calls,send,sender};
@@ -54,4 +54,27 @@ test("changed persistent mode and oversized code are rejected",async()=>{
   const {value:next}=await h.send({type:"target"});
   assert.match((await h.send(execute(next,"x".repeat(65537)))).error,/oversized/);
   assert.equal(h.calls.length,0);
+});
+
+test("async execution sends per-run timeout and polls existing execution",async()=>{
+  const id="a".repeat(64); let session;
+  const h=harness((url,options)=>{
+    if(options.method==="POST" && url.endsWith("/executions")){
+      session=JSON.parse(options.body).session_id;
+      return {execution_id:id,repl_id:"bash",session_id:session,status:"running",output:""};
+    }
+    return {execution_id:id,repl_id:"bash",session_id:session,status:"ok",output:"done",exit_code:0};
+  });
+  Object.assign(h.state.servers[0].repls[0],{async_execution:true,default_timeout_seconds:300,max_timeout_seconds:1800});
+  const {value:t}=await h.send({type:"target"});
+  const start=await h.send({...execute(t),timeoutSeconds:900});
+  assert.equal(start.value.executionId,id);
+  assert.equal(start.value.running,true);
+  assert.equal(JSON.parse(h.calls[0].options.body).timeout_seconds,900);
+  const finish=await h.send({...execute(t),type:"poll",executionId:id});
+  assert.equal(finish.value.result.output,"done");
+  assert.equal(h.calls[1].options.method,"GET");
+  assert.equal(h.calls[1].url,"http://localhost:8080/v1/executions/"+id);
+  assert.equal(h.calls.length,2);
+  assert.match((await h.send({...execute(t),timeoutSeconds:1801})).error,/timeout/);
 });

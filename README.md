@@ -19,7 +19,9 @@ Run only in a dedicated disposable sandbox; arbitrary code execution is the purp
     export MENTOR_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
     docker run --rm --name mentor --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 256m --cpus 1 -e MENTOR_TOKEN -p 127.0.0.1:8080:8080 mentor-runner
 
-For remote access bind the published port to a trusted VPN address or use a TLS reverse proxy. Restrict inbound traffic to authorized clients and block unwanted container egress. The token grants arbitrary execution inside the runner. Treat it as a secret. Container isolation is not a hardened multi-tenant security boundary. Output is capped on return; the tmpfs limits temporary file growth. The runner limits persistent sessions to eight, expires idle sessions after 30 minutes, serializes commands within a session (busy requests return 409), and times out after 15 seconds. Timeout or interpreter termination destroys the session. Sessions are logical state separation, not security isolation; all code shares the container and filesystem.
+For remote access bind the published port to a trusted VPN address or use a TLS reverse proxy. Restrict inbound traffic to authorized clients and block unwanted container egress. The token grants arbitrary execution inside the runner. Treat it as a secret. Container isolation is not a hardened multi-tenant security boundary. Output is capped on return; the tmpfs limits temporary file growth. The runner limits persistent sessions to eight, expires idle sessions after 30 minutes, serializes commands within a session (busy requests return 409), and times out after 300 seconds by default (set MENTOR_TIMEOUT_SECONDS to 1–1800). Timeout or interpreter termination destroys the session. Sessions are logical state separation, not security isolation; all code shares the container and filesystem.
+
+The runner inherits the server environment except MENTOR_TOKEN by default. Set MENTOR_INHERIT_ENV=0 for the old minimal environment. Other environment secrets may be accessible to executed code; launch the server from a correctly configured shell.
 
 ## Protocol v1
 
@@ -34,7 +36,28 @@ POST /v1/execute accepts JSON:
 Response HTTP 200:
     {"status":"ok","output":"4\n","truncated":false,"exit_code":0}
 
-Status is ok, error or timeout. HTTP errors represent transport/request failures. Return combined output as plain text, not HTML. Omit session_id for legacy stateless execution. For persistent targets, send a 64-character lowercase hexadecimal session_id in POST /v1/execute. The server creates the session on first use; session_created and session_lost flags report lifecycle changes. POST /v1/sessions/reset with {"session_id":"..."} destroys that session, returning {"status":"ok"}. Reset is idempotent. The extension derives an opaque session ID from a local random salt, server, target and conversation ID (tab ID fallback for unsaved chats). Existing servers without persistent:true remain stateless; remove/re-add to refresh capabilities. The popup toggles persistent mode and the reset icon resets the active conversation session. Unsaved chats transitioning to a saved ID start a new session. Respond within 25 seconds; the client does not retry execution automatically. Multiple servers and targets are supported; selection is global to the extension. Remove and re-add a server to refresh discovery.
+Status is ok, error or timeout. HTTP errors represent transport/request failures. Return combined output as plain text, not HTML. Omit session_id for legacy stateless execution. For persistent targets, send a 64-character lowercase hexadecimal session_id in POST /v1/execute. The server creates the session on first use; session_created and session_lost flags report lifecycle changes. POST /v1/sessions/reset with {"session_id":"..."} destroys that session, returning {"status":"ok"}. Reset is idempotent. The extension derives an opaque session ID from a local random salt, server, target and conversation ID (tab ID fallback for unsaved chats). Existing servers without persistent:true remain stateless; remove/re-add to refresh capabilities. The popup toggles persistent mode and the reset icon resets the active conversation session. Unsaved chats transitioning to a saved ID start a new session. Legacy synchronous requests have a 25-second client budget; use the async API for longer commands; the client does not retry execution automatically. Multiple servers and targets are supported; selection is global to the extension. Remove and re-add a server to refresh discovery.
+
+### Asynchronous execution (Python and Rust)
+
+Discovery adds `async_execution: true`, `default_timeout_seconds` and `max_timeout_seconds` to each supported REPL. Re-add an existing server to refresh discovery. The default timeout is 300 seconds; supported per-run values are integer seconds from 1 through 1800.
+
+| Method | Path | Response |
+| --- | --- | --- |
+| POST | /v1/executions | 202, execution snapshot |
+| GET | /v1/executions | 200, object with executions array (metadata without output) |
+| GET | /v1/executions/{id} | 200, execution snapshot |
+| POST | /v1/executions/{id}/cancel | 202, execution snapshot; cancellation is asynchronous |
+
+POST /v1/executions accepts the same repl_id, code and optional session_id as /v1/execute, plus optional timeout_seconds. Example:
+
+    {"repl_id":"bash","code":"echo ready; sleep 30","timeout_seconds":60}
+
+Snapshots contain execution_id (64 lowercase hex characters), repl_id, session_id (null for stateless), started_at (Unix seconds), timeout_seconds, status and output. While running, output is a bounded cumulative combined stdout/stderr snapshot, not a delta; replace the previous snapshot. Terminal statuses are ok, error, timeout and cancelled; terminal snapshots include finished_at and exit_code when available, plus truncated and session lifecycle flags when applicable.
+
+Poll once per second until a terminal status. Cancellation requests SIGINT followed by forced cleanup if necessary; a cancelled persistent session is lost. Cancellation may race with natural completion; the terminal snapshot is authoritative. Do not retry a POST execution automatically after a network error. Unknown IDs return 404; invalid requests 400; capacity conflicts 409; authentication failures 401. A session busy error may be delivered as a terminal execution error after acceptance.
+
+The server keeps at most 128 records and permits at most eight active asynchronous requests; completed records older than 30 minutes are purged on new submissions. Registry and sessions are in memory and disappear on restart. Polling, not SSE, is the supported live transport. Reconnecting clients must track the original server, session and execution ID; never submit the command again to recover an execution. The current inline UI does not yet reconnect automatically after reload.
 
 ## Verification
 
@@ -46,5 +69,5 @@ Status is ok, error or timeout. HTTP errors represent transport/request failures
 
 GitHub Actions runs the Python tests, JavaScript syntax and manifest checks, all Node regression tests, and a restricted Docker smoke test on pull requests and pushes to main. The background tests use mocked Chrome storage and HTTP, not a live server.
 
-Manual Chrome checks: dynamic code blocks, duplicate prevention, server selection, permission denial, expired token, timeout, existing composer text, navigation during execution, and disabled auto-insertion. Also verify the modal editor, Restore original, Escape, Ctrl/Cmd+Enter, per-run auto-insert, and reopening after navigation or DOM removal. ChatGPT DOM is not a stable public API; selectors and composer insertion require browser testing. No streaming, cancellation, durable storage or per-conversation target selection in this version. Test reset, state retention, session isolation, and timeouts before deploying.
+Manual Chrome checks: dynamic code blocks, duplicate prevention, server selection, permission denial, expired token, timeout, existing composer text, navigation during execution, and disabled auto-insertion. Also verify the modal editor, Restore original, Escape, Ctrl/Cmd+Enter, per-run auto-insert, and reopening after navigation or DOM removal. ChatGPT DOM is not a stable public API; selectors and composer insertion require browser testing. Async output snapshots and cancellation are supported. SSE, durable storage and per-conversation target selection are not supported. Test reset, state retention, session isolation, and timeouts before deploying.
 

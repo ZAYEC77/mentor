@@ -25,6 +25,11 @@ class PersistentTests(unittest.TestCase):
         self.assertEqual(result["output"], "42:/")
         self.assertEqual(self.store.run("bash", self.a, "false")["exit_code"], 1)
 
+    def test_inherited_environment(self):
+        with patch.dict("os.environ", {"MENTOR_INHERIT_ENV": "1", "MENTOR_TEST_VALUE": "present", "MENTOR_TOKEN": "secret"}):
+            result = self.store.run("bash", self.a, 'printf "%s:%s" "$MENTOR_TEST_VALUE" "${MENTOR_TOKEN-unset}"')
+        self.assertEqual(result["output"], "present:unset")
+
     def test_timeout(self):
         with patch("sessions.TIMEOUT", 0.2):
             result = self.store.run("python", self.a, "while True: pass")
