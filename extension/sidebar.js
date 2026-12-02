@@ -11,6 +11,9 @@ const MentorSidebar = (() => {
     if(completed.length>50) records.splice(records.indexOf(completed.at(-1)),1);
     render(); return record;
   }
+  function progress(record,reply) {
+    record.status="running";record.executionId=reply.executionId;record.output=String(reply.output??"").slice(0,64000);render();
+  }
   function finish(record,result,durationMs) {
     record.status = result.unconfirmed ? "Outcome unknown" : result.status;
     record.durationMs = durationMs;
@@ -20,6 +23,7 @@ const MentorSidebar = (() => {
   }
   function render() {
     if(!list) return;
+    const expanded=new Set([...list.querySelectorAll("details[open]")].map(d=>d.dataset.record));
     list.replaceChildren();
     if(selected) {
       const current = el("section");
@@ -38,6 +42,8 @@ const MentorSidebar = (() => {
       group.append(el("strong",target.label),el("small",target.sessionId ? "Session "+target.sessionId.slice(0,12) : "Stateless requests"));
       for(const record of items) {
         const details=el("details"), summary=el("summary",record.status+" · "+(record.durationMs === undefined ? "awaiting server" : record.durationMs+" ms"));
+        details.dataset.record=String(record.started)+":"+records.indexOf(record);details.open=expanded.has(details.dataset.record);
+        if(record.executionId) summary.textContent+=" · "+record.executionId.slice(0,8);
         details.append(summary,el("small",new URL(record.page).pathname),el("pre",record.code));
         if(record.sessionLost) details.append(el("p","Session lost; next execution starts fresh."));
         if(record.output !== undefined) details.append(el("pre",record.output));
@@ -74,5 +80,5 @@ const MentorSidebar = (() => {
   if(typeof document!=="undefined") {
     if(document.body) mount(); else document.addEventListener("DOMContentLoaded",mount,{once:true});
   }
-  return {begin,finish};
+  return {begin,progress,finish};
 })();
