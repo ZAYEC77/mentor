@@ -50,7 +50,7 @@ fn configure<R:BufRead,W:Write>(input:&mut R,out:&mut W,mut addresses:Vec<Interf
     if let Some(i)=addresses.iter().position(|a|a.ip==loopback){addresses.swap(0,i);}
     else{addresses.insert(0,Interface{name:"loopback".into(),ip:loopback,scope:0});}
     writeln!(out,"\nMentor server setup\nChoose a listening address (only trusted private networks):")?;
-    for (i,a) in addresses.iter().enumerate(){writeln!(out,"  {}) {} — {}",i+1,a.name,socket(a,0).to_string())?;}
+    for (i,a) in addresses.iter().enumerate(){writeln!(out,"  {}) {} — {}{}",i+1,a.name,a.ip,if a.scope!=0{format!("%{}",a.scope)}else{String::new()})?;}
     let index=ask(input,out,"Interface","1",|s|s.parse::<usize>().ok().filter(|n|*n>=1&&*n<=addresses.len()))?-1;
     let address=&addresses[index];
     if !address.ip.is_loopback(){
