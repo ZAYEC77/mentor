@@ -188,7 +188,7 @@ async fn session_metadata(State(a):State<Arc<App>>,h:HeaderMap,Path(id):Path<Str
  let Some(slot)=map.get(&id)else{return Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response();};
  match slot.try_lock(){
   Ok(mut guard)=>match guard.as_mut(){
-   Some(s) if s.child.try_wait().ok().flatten().is_none()=>Json(json!({"status":"idle","pid":s.pid,"cwd":process_cwd(s.pid),"repl_id":s.target})).into_response(),
+   Some(s)=>{if matches!(s.child.try_wait(),Ok(None)){Json(json!({"status":"idle","pid":s.pid,"cwd":process_cwd(s.pid),"repl_id":s.target})).into_response()}else{Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response()}},
    _=>Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response()
   },
   Err(_)=>Json(json!({"status":"running","pid":null,"cwd":null})).into_response()
@@ -229,6 +229,11 @@ mod tests{
   config.login_shell=true;
   let mut login=Session::spawn("bash",&config).unwrap();
   assert_eq!(login.run("shopt -q login_shell",5).await.0["status"],"ok");
+ }
+ #[tokio::test]async fn session_cwd_tracks_interpreter(){
+  let mut s=Session::spawn("bash",&Config::default()).unwrap();
+  assert_eq!(s.run("cd /",5).await.0["status"],"ok");
+  assert_eq!(process_cwd(s.pid).as_deref(),Some("/"));
  }
  #[tokio::test]async fn persistent_bash(){let mut s=Session::spawn("bash",&Config::default()).unwrap();assert_eq!(s.run("x=42",5).await.0["status"],"ok");assert_eq!(s.run("echo $x",5).await.0["output"],"42\n");}
  #[tokio::test]async fn bash_quoting_without_external_tools(){
