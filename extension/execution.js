@@ -17,6 +17,14 @@ const MentorExecution = (() => {
       (result.unconfirmed ? "\nExecution outcome unknown; do not retry automatically.\n\nRequested code:\n" : "\nExecuted code:\n") + fence(code, language) + (result.unconfirmed ? "\n\nRequest error:\n" : "\n\nOutput:\n") + fence(result.output, "text") + "\n";
   }
   let active = false;
+  let intercept = null;
+  // Install before the page's capture-phase shortcut handlers. A listener
+  // inside the shadow dialog runs too late for document/window capture.
+  if (typeof window !== "undefined") {
+    for (const type of ["keydown", "keypress", "keyup", "beforeinput", "input", "copy", "cut", "paste", "compositionstart", "compositionupdate", "compositionend"]) {
+      window.addEventListener(type, event => intercept?.(event), true);
+    }
+  }
   function open({target, source = "", reset = false, isCurrent = () => true}) {
     if (active) return Promise.resolve(null);
     active = true;
@@ -35,6 +43,7 @@ const MentorExecution = (() => {
     const $ = id => dialog.querySelector("#" + id);
     $("target").textContent = target.label + " · " + target.url + (target.persistent ? " · Persistent session" : " · Stateless");
     const editor = $("code");
+    let updateEditor = () => {};
     if (editor) {
       editor.value = source;
       $("auto").checked = target.autoInsert;
@@ -42,6 +51,7 @@ const MentorExecution = (() => {
         $("count").textContent = editor.value.split("\n").length + " lines · " + editor.value.length + " characters" + (editor.value !== source ? " · Modified" : "");
         $("execute").disabled = !editor.value.trim() || editor.value.length > 65536;
       };
+      updateEditor = update;
       editor.addEventListener("input", update);
       $("restore").addEventListener("click", e => {
         if (!e.isTrusted) return;
@@ -57,6 +67,7 @@ const MentorExecution = (() => {
         settled = true;
         observer?.disconnect(); clearInterval(timer);
         active = false;
+        intercept = null;
         if (dialog.open) dialog.close(); host.remove();
         if (previous?.isConnected) previous.focus();
         resolve(value);
@@ -70,14 +81,22 @@ const MentorExecution = (() => {
       $("cancel").addEventListener("click", () => finish(null));
       dialog.addEventListener("cancel", e => {e.preventDefault(); finish(null);});
       dialog.addEventListener("close", () => finish(null));
-      dialog.addEventListener("keydown", e => {
-        e.stopPropagation();
-        if (!reset && (e.ctrlKey || e.metaKey) && e.key === "Enter") {e.preventDefault(); approve(e);}
-      });
-      dialog.addEventListener("keyup", e => e.stopPropagation());
+      intercept = e => {
+        if (!e.composedPath().includes(host)) return;
+        e.stopImmediatePropagation();
+        // Do not cancel normal typing, selection, clipboard or IME defaults.
+        // Input has already changed the value when this event is dispatched.
+        if (e.type === "input") updateEditor();
+        if (e.type !== "keydown" || e.isComposing) return;
+        if (e.key === "Escape") { e.preventDefault(); finish(null); }
+        else if (!reset && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault(); approve(e);
+        }
+      };
       try {
         document.body.append(host);
         dialog.showModal();
+        if (editor) editor.focus({preventScroll:true});
         const check = () => {if (!host.isConnected || !dialog.open || !isCurrent()) finish(null);};
         observer = new MutationObserver(check);
         observer.observe(document.documentElement, {childList:true, subtree:true});

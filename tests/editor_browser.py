@@ -1,0 +1,56 @@
+"""Real Chromium regression for global capture handlers and modal editing."""
+import os
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+with sync_playwright() as p:
+    browser = p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
+    page = browser.new_page()
+    page.add_init_script(path=ROOT / "extension/execution.js")
+    page.route("https://mentor.test/", lambda route: route.fulfill(
+        content_type="text/html",
+        body="""<textarea id="composer"></textarea><script>
+        window.leaked = 0;
+        for (const type of ['keydown','keypress','keyup','beforeinput','input','paste','copy','cut']) {
+          window.addEventListener(type, e => {
+            if (e.target.id !== 'composer') {
+              window.leaked++;
+              if (e.type === 'keydown' && e.key.length === 1) {
+                e.preventDefault();
+                document.querySelector('#composer').value += e.key;
+              }
+            }
+          }, true);
+        }
+        </script>"""
+    ))
+    page.goto("https://mentor.test/")
+    page.evaluate("""() => {
+      window.result = 'pending';
+      MentorExecution.open({target:{label:'Test',url:'local',autoInsert:true},source:'echo old'})
+        .then(value => window.result = value);
+    }""")
+    # Closed shadow DOM: interact with the actual focused editor via keyboard.
+    page.keyboard.press("Control+a")
+    page.keyboard.type("echo new")
+    page.keyboard.press("End")
+    page.keyboard.press("Enter")
+    page.keyboard.type("pwd")
+    assert page.locator("#composer").input_value() == ""
+    assert page.evaluate("window.leaked") == 0
+    page.keyboard.press("Control+Enter")
+    page.wait_for_function("window.result !== 'pending'")
+    assert page.evaluate("window.result") == {"code": "echo new\npwd", "autoInsert": True}
+    page.locator("#composer").fill("")
+    page.locator("#composer").press_sequentially("normal chat")
+    assert page.locator("#composer").input_value() == "normal chat"
+    page.evaluate("""() => {
+      window.result = 'pending';
+      MentorExecution.open({target:{label:'Test',url:'local'},source:'pwd'})
+        .then(value => window.result = value);
+    }""")
+    page.keyboard.press("Escape")
+    page.wait_for_function("window.result === null")
+    browser.close()
+print("PASS: modal keyboard isolation")

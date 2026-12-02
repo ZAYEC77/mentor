@@ -23,6 +23,9 @@ jobs:
           for file in extension/*.js; do node --check "$file" || exit 1; done
           python -m json.tool extension/manifest.json > /dev/null
       - run: node --test tests/content-dom.test.cjs
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/editor_browser.py
       - run: docker build -t mentor-ci server
       - name: Smoke test restricted container
         run: |
