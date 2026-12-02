@@ -77,7 +77,7 @@
           let result, label=target.label;
           try {
             const identity={serverId:target.serverId,replId:target.replId,sessionId:target.sessionId,targetVersion:target.targetVersion};
-            let reply=await request({type:"execute",...identity,code:approval.code});
+            let reply=await request({type:"execute",...identity,code:approval.code,...(approval.timeoutSeconds!==undefined?{timeoutSeconds:approval.timeoutSeconds}:{})});
             const live=document.createElement("pre");
             const stop=document.createElement("button");stop.type="button";stop.textContent="Stop";
             if(reply.running){
