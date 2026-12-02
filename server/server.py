@@ -34,7 +34,7 @@ def run_job(job_id, target, data):
             result = SESSIONS.run(target, data['session_id'], data['code'], progress, cancel, data.get('timeout_seconds'))
         elif LOCK.acquire(False):
             try:
-                result = execute(target, data['code'], progress, cancel)
+                result = execute(target, data['code'], progress, cancel, data.get('timeout_seconds'))
             finally:
                 LOCK.release()
         else:
@@ -53,7 +53,7 @@ def start_job(target, data):
         if len(JOBS) >= MAX_JOBS or sum(j['status'] == 'running' for j in JOBS.values()) >= MAX_RUNNING:
             raise RuntimeError('Execution limit reached')
         job_id = secrets.token_hex(32)
-        JOBS[job_id] = {'execution_id': job_id, 'status': 'running', 'output': '', 'repl_id': target, 'session_id': data.get('session_id'), 'started_at': time.time()}
+        JOBS[job_id] = {'execution_id': job_id, 'status': 'running', 'output': '', 'repl_id': target, 'session_id': data.get('session_id'), 'started_at': time.time(), 'timeout_seconds': data.get('timeout_seconds', TIMEOUT)}
         CANCELS[job_id] = threading.Event()
         snapshot = dict(JOBS[job_id])
     threading.Thread(target=run_job, args=(job_id, target, data), daemon=True).start()
