@@ -72,6 +72,7 @@
           if(!approval)return;
           if(location.href!==page||!eligible(block))throw Error("Conversation changed");
           status.textContent="Running…";
+          const activity = typeof MentorSidebar !== "undefined" ? MentorSidebar.begin({target, code:approval.code, page}) : null;
           const started=performance.now();
           let result, label=target.label;
           try {
@@ -80,6 +81,7 @@
             result={status:"request failed",output:String(error.message||error),unconfirmed:true};
           }
           const durationMs=Math.round(performance.now()-started);
+          if(activity) MentorSidebar.finish(activity,result,durationMs);
           const text=MentorExecution.format({label,result,code:approval.code,durationMs,modified:approval.code!==source,language:({bash:"bash",python:"python",zsh:"zsh"})[target.replId]||""});
           status.textContent=result.status;
           const output=document.createElement("details");const summary=document.createElement("summary");summary.textContent="Execution · "+result.status+" · "+durationMs+" ms";const body=document.createElement("pre");body.textContent=text;output.append(summary,body);
