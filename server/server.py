@@ -6,6 +6,8 @@ import signal
 import subprocess
 import tempfile
 import threading
+import secrets
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from sessions import SessionStore, runner_env, TIMEOUT
@@ -16,6 +18,39 @@ TOKEN = os.environ.get("MENTOR_TOKEN", "")
 TARGETS = {"bash": ("Bash (isolated invocation)", ["bash", "--noprofile", "--norc", "-c"]),
            "python": ("Python (isolated invocation)", ["python3", "-I", "-c"])}
 LOCK = threading.Lock()
+JOBS = {}
+JOBS_LOCK = threading.Lock()
+MAX_JOBS = 128
+MAX_RUNNING = 8
+
+def run_job(job_id, target, data):
+    try:
+        if 'session_id' in data:
+            result = SESSIONS.run(target, data['session_id'], data['code'])
+        elif LOCK.acquire(False):
+            try:
+                result = execute(target, data['code'])
+            finally:
+                LOCK.release()
+        else:
+            raise RuntimeError('Runner busy')
+    except Exception as exc:
+        result = {'status': 'error', 'output': str(exc) if isinstance(exc, (RuntimeError, ValueError)) else 'Execution failed', 'exit_code': None}
+    with JOBS_LOCK:
+        JOBS[job_id].update(result, finished_at=time.time())
+
+def start_job(target, data):
+    with JOBS_LOCK:
+        for key, job in list(JOBS.items()):
+            if job.get('finished_at', float('inf')) < time.time() - 1800:
+                del JOBS[key]
+        if len(JOBS) >= MAX_JOBS or sum(j['status'] == 'running' for j in JOBS.values()) >= MAX_RUNNING:
+            raise RuntimeError('Execution limit reached')
+        job_id = secrets.token_hex(32)
+        JOBS[job_id] = {'execution_id': job_id, 'status': 'running', 'output': '', 'repl_id': target, 'session_id': data.get('session_id'), 'started_at': time.time()}
+        snapshot = dict(JOBS[job_id])
+    threading.Thread(target=run_job, args=(job_id, target, data), daemon=True).start()
+    return snapshot
 
 def execute(target, code):
     with tempfile.TemporaryFile() as output:
@@ -62,13 +97,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.authorized(): return
+        if self.path == "/v1/executions":
+            with JOBS_LOCK:
+                jobs = [{k: v for k, v in j.items() if k != "output"} for j in JOBS.values()]
+            return self.send_json(200, {"executions": jobs})
+        if self.path.startswith("/v1/executions/"):
+            with JOBS_LOCK:
+                job = JOBS.get(self.path.rsplit("/", 1)[-1])
+                snapshot = dict(job) if job else None
+            return self.send_json(200, snapshot) if snapshot else self.send_json(404, {"error": "Not found"})
         if self.path != "/v1/repls":
             return self.send_json(404, {"error": "Not found"})
-        self.send_json(200, {"repls": [{"id": key, "name": key.capitalize(), "persistent": True} for key, value in TARGETS.items()]})
+        self.send_json(200, {"repls": [{"id": key, "name": key.capitalize(), "persistent": True, "async_execution": True} for key, value in TARGETS.items()]})
 
     def do_POST(self):
         if not self.authorized(): return
-        if self.path not in ("/v1/execute", "/v1/sessions/reset"):
+        if self.path not in ("/v1/execute", "/v1/executions", "/v1/sessions/reset"):
             return self.send_json(404, {"error": "Not found"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -84,6 +128,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(409, {"error": str(exc)})
         except (ValueError, KeyError, TypeError):
             return self.send_json(400, {"error": "Invalid request"})
+        if self.path == "/v1/executions":
+            from sessions import SESSION_ID
+            if "session_id" in data and (not isinstance(data["session_id"], str) or not SESSION_ID.fullmatch(data["session_id"])):
+                return self.send_json(400, {"error": "Invalid session"})
+            try:
+                return self.send_json(202, start_job(target, data))
+            except RuntimeError as exc:
+                return self.send_json(409, {"error": str(exc)})
         if "session_id" in data:
             try:
                 result = SESSIONS.run(target, data["session_id"], code)
