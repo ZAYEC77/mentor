@@ -24,6 +24,7 @@
       "run_at": "document_start",
       "js": [
         "execution.js",
+        "sidebar.js",
         "content.js"
       ],
       "css": [

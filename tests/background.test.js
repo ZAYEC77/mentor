@@ -78,3 +78,28 @@ test("async execution sends per-run timeout and polls existing execution",async(
   assert.equal(h.calls.length,2);
   assert.match((await h.send({...execute(t),timeoutSeconds:1801})).error,/timeout/);
 });
+
+test("reconnect lists only current persistent session executions",async()=>{
+  let session;
+  const id="a".repeat(64);
+  const h=harness(()=>({executions:[
+    {execution_id:id,repl_id:"bash",session_id:session,status:"running",started_at:123},
+    {execution_id:"b".repeat(64),repl_id:"bash",session_id:"other",status:"running"},
+    {execution_id:"c".repeat(64),repl_id:"python",session_id:session,status:"running"},
+    {execution_id:"d".repeat(64),repl_id:"bash",session_id:null,status:"running"}
+  ]}));
+  Object.assign(h.state.servers[0].repls[0],{async_execution:true});
+  const {value:t}=await h.send({type:"target"});
+  session=t.sessionId;
+  const reply=await h.send({...execute(t),type:"list"});
+  assert.equal(reply.value.executions.length,1);
+  assert.equal(reply.value.executions[0].executionId,id);
+  assert.equal(h.calls.length,1);
+  assert.equal(h.calls[0].options.method,"GET");
+  assert.equal(h.calls[0].options.body,undefined);
+  h.state.sessionMode=false;
+  const {value:stateless}=await h.send({type:"target"});
+  const empty=await h.send({...execute(stateless),type:"list"});
+  assert.equal(empty.value.executions.length,0);
+  assert.equal(h.calls.length,1);
+});
