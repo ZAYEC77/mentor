@@ -11,7 +11,14 @@ import time
 
 MAX_SESSIONS = 8
 IDLE_SECONDS = 1800
-TIMEOUT = 15
+TIMEOUT = int(os.environ.get("MENTOR_TIMEOUT_SECONDS", "300"))
+if not 1 <= TIMEOUT <= 1800:
+    raise ValueError("MENTOR_TIMEOUT_SECONDS must be between 1 and 1800")
+
+def runner_env():
+    if os.environ.get("MENTOR_INHERIT_ENV", "1") == "0":
+        return {"PATH": "/usr/local/bin:" + os.defpath, "LANG": "C.UTF-8"}
+    return {k: v for k, v in os.environ.items() if k != "MENTOR_TOKEN"}
 LIMIT = 65536
 SESSION_ID = re.compile(r"[a-f0-9]{64}")
 
@@ -49,7 +56,7 @@ class Session:
                 else ["bash", "--noprofile", "--norc"])
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, start_new_session=True,
-                                     env={"PATH": "/usr/local/bin:" + os.defpath, "LANG": "C.UTF-8"},
+                                     env=runner_env(),
                                      cwd=os.environ.get("MENTOR_WORKDIR", "/tmp"), bufsize=0)
 
     def close(self):
