@@ -1,7 +1,7 @@
 /* Page-local execution monitor. Never sends commands or accesses server credentials. */
 const MentorSidebar = (() => {
   const records = [];
-  let host, shadow, panel, list, selected, timer, refreshing=false, serial=0, busy=false, editor, runButton, targetInfo, notice, cwdButton, cwdInfo;
+  let host, shadow, panel, list, selected, timer, refreshing=false, serial=0, busy=false, editor, runButton, targetInfo, notice, cwdButton, cwdInfo, targetSelect, changeButton, connectionInfo, connected=false, selecting=false, targetSignature='';
   const cwdBySession=new Map();
   const pending=new Set();
   async function request(message){const reply=await chrome.runtime.sendMessage(message);if(!reply||reply.error)throw Error(reply?.error||"No response");return reply.value;}
@@ -9,6 +9,7 @@ const MentorSidebar = (() => {
   const el = (tag, text) => { const node = document.createElement(tag); if(text !== undefined) node.textContent = text; return node; };
   const key = target => JSON.stringify([target.serverId,target.replId,target.sessionId]);
   function begin({target,code,page}) {
+    cwdBySession.delete(key(target));
     const record = {localId:++serial,inline:true,target:{label:target.label,serverId:target.serverId,replId:target.replId,sessionId:target.sessionId},code,page,started:Date.now(),status:"Pending response"};
     records.unshift(record);
     const completed = records.filter(r=>r.durationMs !== undefined);
@@ -24,13 +25,17 @@ const MentorSidebar = (() => {
     record.durationMs = durationMs;
     record.output = String(result.output ?? "").slice(0,64000);
     record.sessionLost = !!result.sessionLost;
-    cwdBySession.delete(key(record.target));
+    if(result.sessionLost||result.unconfirmed||!record.recovered)cwdBySession.delete(key(record.target));
     render();
   }
   function render() {
     if(!list) return;
     targetInfo.textContent=selected?selected.label:"Target unavailable";
     targetInfo.title=selected?.sessionId||"Stateless";
+    connectionInfo.textContent=connected?"● Connected":selected?"● Not verified":"● Disconnected";
+    connectionInfo.style.color=connected?"#22a06b":"GrayText";
+    targetSelect.disabled=busy||selecting;
+    changeButton.disabled=busy||!selected?.persistent;
     runButton.disabled=busy||!selected;
     cwdButton.disabled=busy||!selected?.persistent;
     cwdInfo.textContent=selected?(cwdBySession.get(key(selected))||"CWD unknown — check directory"):"CWD unavailable";
@@ -66,22 +71,28 @@ const MentorSidebar = (() => {
     }
   }
   async function refresh() {
-    if(refreshing)return;
+    if(refreshing||selecting)return;
     refreshing=true;
     const page=location.href;
     try {
+      const options=await request({type:"targets"});
+      if(page!==location.href||selecting)return;
+      const signature=JSON.stringify(options.targets);
+      if(signature!==targetSignature){targetSignature=signature;targetSelect.replaceChildren(new Option("Choose REPL",""));for(const t of options.targets)targetSelect.add(new Option(t.label,JSON.stringify({serverId:t.serverId,replId:t.replId})));}
+      targetSelect.value=options.selected?JSON.stringify({serverId:options.selected.serverId,replId:options.selected.replId}):"";
       const target=await request({type:"target"});
-      if(page!==location.href)return;
-      selected=target;
+      if(page!==location.href||selecting)return;
+      selected=target;connected=false;
       if(!target.persistent||!target.asyncExecution)return;
       const {executions}=await request({type:"list",...identity(target)});
-      if(page!==location.href)return;
+      if(page!==location.href||selecting)return;
+      connected=true;
       // An inline launch may not have received its execution ID yet.
       if(records.some(r=>r.inline&&!r.executionId&&key(r.target)===key(target)))return;
       for(const entry of executions){
         let record=records.find(r=>r.executionId===entry.executionId&&key(r.target)===key(target));
         if(!record){
-          record={localId:++serial,target:{label:target.label,...identity(target)},code:"Command text unavailable after reconnect",page,started:entry.startedAt*1000,executionId:entry.executionId,status:entry.status};
+          record={localId:++serial,recovered:true,target:{label:target.label,...identity(target)},code:"Command text unavailable after reconnect",page,started:entry.startedAt*1000,executionId:entry.executionId,status:entry.status};
           records.unshift(record);
         }
         if(record.inline||pending.has(record)||record.durationMs!==undefined&&record.status!=="Outcome unknown")continue;
@@ -98,7 +109,7 @@ const MentorSidebar = (() => {
       }
       const completed=records.filter(r=>!r.inline&&r.durationMs!==undefined);
       for(const record of completed.slice(50))records.splice(records.indexOf(record),1);
-    } catch(err) {selected=null;}
+    } catch(err) {connected=false;}
     finally{refreshing=false;render();}
   }
   async function runOwn(source,checkCwd=false){
@@ -136,14 +147,29 @@ const MentorSidebar = (() => {
     if(host?.isConnected) return;
     host=el("div"); host.style.cssText="position:fixed;right:12px;top:64px;z-index:2147483646;";
     shadow=host.attachShadow({mode:"closed"});
-    const style=el("style",":host{font:14px system-ui;color-scheme:light dark}button{font:inherit;cursor:pointer;background:Canvas;color:CanvasText;border:1px solid GrayText;border-radius:8px;padding:8px}aside{position:fixed;right:0;top:0;bottom:0;width:min(420px,90vw);box-sizing:border-box;background:Canvas;color:CanvasText;border-left:1px solid GrayText;padding:16px;overflow:auto;box-shadow:0 0 20px #0003}aside[hidden]{display:none}header{display:flex;justify-content:space-between;align-items:center;padding-bottom:12px;border-bottom:1px solid color-mix(in srgb,CanvasText 15%,Canvas)}section{border:1px solid color-mix(in srgb,CanvasText 20%,Canvas);border-radius:12px;padding:14px;margin:14px 0;overflow-wrap:anywhere;background:color-mix(in srgb,CanvasText 4%,Canvas)}small{display:block;color:GrayText;margin:4px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px monospace;background:color-mix(in srgb,CanvasText 7%,Canvas);padding:8px}details{margin-top:10px;padding:10px;border-radius:8px;background:Canvas}summary{cursor:pointer}textarea{display:block;box-sizing:border-box;width:100%;min-height:96px;resize:vertical;margin:10px 0;padding:10px;border:1px solid GrayText;border-radius:8px;background:Canvas;color:CanvasText;font:13px monospace}button:disabled{opacity:.45;cursor:default}");
+    const style=el("style",":host{font:14px system-ui;color-scheme:light dark}button{font:inherit;cursor:pointer;background:Canvas;color:CanvasText;border:1px solid GrayText;border-radius:8px;padding:8px}aside{position:fixed;right:0;top:0;bottom:0;width:min(420px,90vw);box-sizing:border-box;background:Canvas;color:CanvasText;border-left:1px solid GrayText;padding:16px;overflow:auto;box-shadow:0 0 20px #0003}aside[hidden]{display:none}header{display:flex;justify-content:space-between;align-items:center;padding-bottom:12px;border-bottom:1px solid color-mix(in srgb,CanvasText 15%,Canvas)}section{border:1px solid color-mix(in srgb,CanvasText 20%,Canvas);border-radius:12px;padding:14px;margin:14px 0;overflow-wrap:anywhere;background:color-mix(in srgb,CanvasText 4%,Canvas)}small{display:block;color:GrayText;margin:4px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px monospace;background:color-mix(in srgb,CanvasText 7%,Canvas);padding:8px}details{margin-top:10px;padding:10px;border-radius:8px;background:Canvas}summary{cursor:pointer}textarea{display:block;box-sizing:border-box;width:100%;min-height:96px;resize:vertical;margin:10px 0;padding:10px;border:1px solid GrayText;border-radius:8px;background:Canvas;color:CanvasText;font:13px monospace}button:disabled{opacity:.45;cursor:default}select{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:8px;border-radius:8px;border:1px solid GrayText;background:Canvas;color:CanvasText;font:inherit}");
     const toggle=el("button","Mentor"); toggle.setAttribute("aria-expanded","false");
     panel=el("aside"); panel.hidden=true; panel.setAttribute("aria-label","Mentor execution monitor");
     const header=el("header"), close=el("button","Close");
     header.append(el("strong","Mentor · Sessions"),close);
     const session=el("section");
     targetInfo=el("strong","Connecting…");cwdInfo=el("small","CWD unknown");cwdButton=el("button","Check directory");
-    session.append(targetInfo,cwdInfo,cwdButton);
+    targetSelect=el("select");targetSelect.setAttribute("aria-label","Select REPL");
+    connectionInfo=el("small","Connecting…");
+    changeButton=el("button","Change directory");
+    session.append(targetInfo,connectionInfo,targetSelect,cwdInfo,cwdButton,changeButton);
+    targetSelect.addEventListener("change",async e=>{
+      if(!e.isTrusted||busy||selecting||!targetSelect.value)return;
+      selecting=true;connected=false;selected=null;render();
+      try{await request({type:"selectTarget",...JSON.parse(targetSelect.value)});}
+      catch(err){notice.textContent=String(err.message||err);}
+      finally{selecting=false;await refresh();}
+    });
+    changeButton.addEventListener("click",e=>{
+      if(!e.isTrusted||busy||!selected)return;
+      editor.value=selected.replId==="python"?'import os; os.chdir("/path/to/directory")':"cd -- '/path/to/directory'";
+      editor.focus();editor.select();
+    });
     const consoleBox=el("section");consoleBox.append(el("strong","Run command"));
     editor=el("textarea");editor.placeholder="Enter a command…";editor.setAttribute("aria-label","Command to execute");editor.spellcheck=false;
     runButton=el("button","Review & run");runButton.disabled=true;notice=el("small","");
