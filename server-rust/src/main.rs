@@ -128,7 +128,7 @@ async fn start_execution(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Respo
  jobs.retain(|_,j|j["finished_at"].as_u64().map(|t|now_seconds().saturating_sub(t)<1800).unwrap_or(true));
  if jobs.len()>=128||jobs.values().filter(|j|j["status"]=="running").count()>=8{return error(StatusCode::CONFLICT,"Execution limit reached");}
  let id=random_hex();
- let initial=json!({"execution_id":id,"status":"running","output":"","repl_id":r.repl_id,"session_id":r.session_id,"started_at":now_seconds(),"timeout_seconds":r.timeout_seconds.unwrap_or(a.config.timeout_seconds)});
+ let initial=json!({"code":r.code,"execution_id":id,"status":"running","output":"","repl_id":r.repl_id,"session_id":r.session_id,"started_at":now_seconds(),"timeout_seconds":r.timeout_seconds.unwrap_or(a.config.timeout_seconds)});
  let control=Arc::new((AtomicBool::new(false),std::sync::Mutex::new((String::new(),false))));
  a.controls.lock().await.insert(id.clone(),control.clone());jobs.insert(id.clone(),initial.clone());drop(jobs);
  tokio::spawn(async move{
@@ -173,6 +173,12 @@ async fn reset(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{
  if let Some(slot)=map.get(&r.session_id).cloned(){let Ok(mut g)=slot.try_lock_owned()else{return error(StatusCode::CONFLICT,"Session busy");};map.remove(&r.session_id);*g=None;}
  Json(json!({"status":"ok"})).into_response()
 }
+async fn web_terminal()->Response{
+ ([(axum::http::header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),(axum::http::header::CACHE_CONTROL,"no-store"),(axum::http::header::X_CONTENT_TYPE_OPTIONS,"nosniff")],axum::response::Html(include_str!("terminal.html"))).into_response()
+}
+async fn web_terminal_js()->Response{
+ ([(axum::http::header::CONTENT_TYPE,"text/javascript; charset=utf-8"),(axum::http::header::CACHE_CONTROL,"no-store"),(axum::http::header::X_CONTENT_TYPE_OPTIONS,"nosniff")],include_str!("terminal.js")).into_response()
+}
 #[tokio::main]
 async fn main()->Result<(),Box<dyn std::error::Error>>{
  if unsafe{libc::geteuid()}==0{return Err("Do not run Mentor as root".into());}
@@ -184,7 +190,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
  eprintln!("Mentor listening on {}",listener.local_addr()?);eprintln!("Mentor token: {token}");
  let a=Arc::new(App{config,token,sessions:Mutex::new(HashMap::new()),stateless:Semaphore::new(1),jobs:Mutex::new(HashMap::new()),controls:Mutex::new(HashMap::new())});
  let reaper=a.clone();tokio::spawn(async move{loop{tokio::time::sleep(Duration::from_secs(30)).await;let mut map=reaper.sessions.lock().await;map.retain(|_,slot|match slot.try_lock(){Ok(g)=>g.as_ref().map(|s|s.last.elapsed()<Duration::from_secs(reaper.config.idle_seconds)).unwrap_or(false),Err(_)=>true});}});
- let app=Router::new().route("/v1/repls",get(repls)).route("/v1/execute",post(execute)).route("/v1/executions",get(list_executions).post(start_execution)).route("/v1/executions/:id",get(execution_status)).route("/v1/executions/:id/cancel",post(cancel_execution)).route("/v1/sessions/reset",post(reset)).layer(DefaultBodyLimit::max(400000)).with_state(a.clone());
+ let app=Router::new().route("/terminal",get(web_terminal)).route("/terminal.js",get(web_terminal_js)).route("/v1/repls",get(repls)).route("/v1/execute",post(execute)).route("/v1/executions",get(list_executions).post(start_execution)).route("/v1/executions/:id",get(execution_status)).route("/v1/executions/:id/cancel",post(cancel_execution)).route("/v1/sessions/reset",post(reset)).layer(DefaultBodyLimit::max(400000)).with_state(a.clone());
  axum::serve(listener,app).with_graceful_shutdown(async{let mut term=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");tokio::select!{_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}}).await?;
  a.sessions.lock().await.clear();Ok(())
 }
