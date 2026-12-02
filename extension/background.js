@@ -20,12 +20,18 @@ async function handle(m, sender) {
   const targetVersion = Array.from(new Uint8Array(configBytes), b=>b.toString(16).padStart(2,"0")).join("");
   const target = {defaultTimeout:repl.default_timeout_seconds??null,maxTimeout:repl.max_timeout_seconds??null,asyncExecution:repl.async_execution===true,targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
   if (m.type === "target") return target;
-  if (!["execute","reset","poll","cancel","list","metadata"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId || m.targetVersion !== targetVersion) throw Error("Target changed; try again.");
+  if (!["execute","reset","poll","cancel","list","metadata","openTerminal"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId || m.targetVersion !== targetVersion) throw Error("Target changed; try again.");
   if (m.type === "reset" && !persistent) throw Error("No persistent session");
   if (m.type === "execute" && (typeof m.code !== "string" || !m.code.trim() || m.code.length > 65536)) throw Error("Invalid or oversized code.");
   if (m.type==="execute" && m.timeoutSeconds!==undefined && (!target.asyncExecution || !Number.isInteger(m.timeoutSeconds) || m.timeoutSeconds<1 || m.timeoutSeconds>(target.maxTimeout||0))) throw Error("Invalid execution timeout");
   const url = new URL(server.url);
   if (!["http:","https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error("Invalid server URL.");
+  if(m.type==="openTerminal"){
+    if(!persistent||!target.asyncExecution)throw Error("Persistent async REPL required");
+    const terminal=new URL(server.url.replace(/\/$/,"")+"/terminal");
+    terminal.hash=new URLSearchParams({session:sessionId,repl:repl.id}).toString();
+    await chrome.tabs.create({url:terminal.href});return {ok:true};
+  }
   if (["poll","cancel"].includes(m.type) && (!target.asyncExecution || !/^[a-f0-9]{64}$/.test(m.executionId))) throw Error("Invalid execution ID");
   if (m.type==="list" && (!persistent || !target.asyncExecution)) return {executions:[]};
   if(m.type==="metadata"&&!persistent)return {status:"stateless",pid:null,cwd:null};
