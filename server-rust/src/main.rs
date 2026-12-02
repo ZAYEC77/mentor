@@ -35,7 +35,7 @@ struct Args{#[arg(long)]config:Option<PathBuf>}
 #[derive(Deserialize)]
 #[serde(default,deny_unknown_fields)]
 struct Config{bind:String,workdir:PathBuf,inherit_env:bool,timeout_seconds:u64,idle_seconds:u64}
-impl Default for Config{fn default()->Self{Self{bind:"127.0.0.1:8090".into(),workdir:"/tmp".into(),inherit_env:false,timeout_seconds:15,idle_seconds:1800}}}
+impl Default for Config{fn default()->Self{Self{bind:"127.0.0.1:8090".into(),workdir:"/tmp".into(),inherit_env:true,timeout_seconds:300,idle_seconds:1800}}}
 fn random_hex()->String{let mut b=[0u8;32];OsRng.fill_bytes(&mut b);b.iter().map(|b|format!("{b:02x}")).collect()}
 // Quote source as one shell word, preserving every newline and metacharacter.
 fn shell_quote(code:&str)->String{format!("'{}'",code.replace('\'',"'\\''"))}
@@ -122,7 +122,7 @@ async fn reset(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{
 async fn main()->Result<(),Box<dyn std::error::Error>>{
  if unsafe{libc::geteuid()}==0{return Err("Do not run Mentor as root".into());}
  let args=Args::parse();let config:Config=match args.config{Some(p)=>toml::from_str(&std::fs::read_to_string(p)?)?,None=>Config::default()};
- if config.timeout_seconds==0||config.timeout_seconds>20||config.idle_seconds==0{return Err("Invalid timeout (1..20 seconds) or idle interval".into());}
+ if config.timeout_seconds==0||config.timeout_seconds>1800||config.idle_seconds==0{return Err("Invalid timeout (1..1800 seconds) or idle interval".into());}
  if !config.workdir.is_dir(){return Err("Invalid workdir".into());}
  let token=match std::env::var("MENTOR_TOKEN"){Ok(s) if s.len()>=32=>s,Ok(_)=>return Err("MENTOR_TOKEN must be at least 32 characters".into()),Err(std::env::VarError::NotPresent)=>random_hex(),Err(e)=>return Err(e.into())};
  let listener=tokio::net::TcpListener::bind(&config.bind).await?;
