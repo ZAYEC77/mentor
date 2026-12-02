@@ -31,7 +31,7 @@ def run_job(job_id, target, data):
             JOBS[job_id].update(output=output, truncated=truncated)
     try:
         if 'session_id' in data:
-            result = SESSIONS.run(target, data['session_id'], data['code'], progress, cancel)
+            result = SESSIONS.run(target, data['session_id'], data['code'], progress, cancel, data.get('timeout_seconds'))
         elif LOCK.acquire(False):
             try:
                 result = execute(target, data['code'], progress, cancel)
@@ -59,7 +59,7 @@ def start_job(target, data):
     threading.Thread(target=run_job, args=(job_id, target, data), daemon=True).start()
     return snapshot
 
-def execute(target, code, progress=None, cancel=None):
+def execute(target, code, progress=None, cancel=None, timeout_seconds=None):
     with tempfile.TemporaryFile() as output:
         proc = subprocess.Popen(TARGETS[target][1] + [code], stdout=output,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -67,7 +67,7 @@ def execute(target, code, progress=None, cancel=None):
                                 cwd=os.environ.get("MENTOR_WORKDIR", "/tmp"))
         status = "ok"
         try:
-            deadline = time.monotonic() + TIMEOUT
+            deadline = time.monotonic() + (TIMEOUT if timeout_seconds is None else timeout_seconds)
             while proc.poll() is None:
                 if progress:
                     data = os.pread(output.fileno(), 65537, 0)
@@ -130,7 +130,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, snapshot) if snapshot else self.send_json(404, {"error": "Not found"})
         if self.path != "/v1/repls":
             return self.send_json(404, {"error": "Not found"})
-        self.send_json(200, {"repls": [{"id": key, "name": key.capitalize(), "persistent": True, "async_execution": True} for key, value in TARGETS.items()]})
+        self.send_json(200, {"repls": [{"id": key, "name": key.capitalize(), "persistent": True, "async_execution": True, "default_timeout_seconds": TIMEOUT, "max_timeout_seconds": 1800} for key, value in TARGETS.items()]})
 
     def do_POST(self):
         if not self.authorized(): return
@@ -156,6 +156,9 @@ class Handler(BaseHTTPRequestHandler):
                 SESSIONS.reset(data["session_id"])
                 return self.send_json(200, {"status": "ok"})
             target, code = data["repl_id"], data["code"]
+            timeout = data.get("timeout_seconds", TIMEOUT)
+            if type(timeout) is not int or not 1 <= timeout <= 1800:
+                raise ValueError()
             if target not in TARGETS or not isinstance(code, str) or not code.strip() or len(code) > 65536 or "\x00" in code:
                 raise ValueError()
         except RuntimeError as exc:
@@ -172,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(409, {"error": str(exc)})
         if "session_id" in data:
             try:
-                result = SESSIONS.run(target, data["session_id"], code)
+                result = SESSIONS.run(target, data["session_id"], code, timeout_seconds=timeout)
             except ValueError:
                 return self.send_json(400, {"error": "Invalid session"})
             except RuntimeError as exc:
@@ -183,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
         if not LOCK.acquire(blocking=False):
             return self.send_json(409, {"error": "Runner busy"})
         try:
-            result = execute(target, code)
+            result = execute(target, code, timeout_seconds=timeout)
         except OSError:
             return self.send_json(500, {"error": "Execution failed"})
         finally:
