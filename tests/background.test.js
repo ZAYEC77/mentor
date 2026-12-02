@@ -13,7 +13,7 @@ function harness(responder = () => ({status:"ok",output:"hello",exit_code:0})) {
     selected:{serverId:"s",replId:"bash"}, sessionSalt:"test-salt", sessionMode:true
   };
   const chrome = {runtime:{id:"mentor",onMessage:{addListener(fn){listener=fn;}}},
-    storage:{local:{setAccessLevel:async()=>{},get:async()=>structuredClone(state)}}};
+    storage:{local:{setAccessLevel:async()=>{},get:async()=>structuredClone(state),set:async values=>Object.assign(state,values)}}};
   vm.runInNewContext(source,{chrome,crypto:webcrypto,TextEncoder,TextDecoder,URL,AbortSignal,
     fetch:async (url,options)=>{calls.push({url,options});return new Response(JSON.stringify(responder(url,options)));}});
   const sender={id:"mentor",tab:{id:1},frameId:0,url:"https://chatgpt.com/c/test"};
@@ -102,4 +102,28 @@ test("reconnect lists only current persistent session executions",async()=>{
   const empty=await h.send({...execute(stateless),type:"list"});
   assert.equal(empty.value.executions.length,0);
   assert.equal(h.calls.length,1);
+});
+
+test("session metadata uses only the selected session and a read-only request",async()=>{
+  const h=harness(()=>({status:"idle",pid:42,cwd:"/tmp",repl_id:"bash"}));
+  const {value:t}=await h.send({type:"target"});
+  const reply=await h.send({...execute(t),type:"metadata"});
+  assert.equal(reply.value.cwd,"/tmp");
+  assert.equal(reply.value.pid,42);
+  assert.equal(h.calls[0].url,"http://localhost:8080/v1/sessions/"+t.sessionId);
+  assert.equal(h.calls[0].options.method,"GET");
+  assert.equal(h.calls[0].options.body,undefined);
+  assert.match((await h.send({...execute(t),type:"metadata",sessionId:"b".repeat(64)})).error,/Target changed/);
+  assert.equal(h.calls.length,1);
+});
+test("target selector returns no credentials and rejects unknown targets",async()=>{
+  const h=harness();
+  h.state.servers[0].repls.push({id:"python",name:"Python",persistent:true});
+  const {value}=await h.send({type:"targets"});
+  assert.equal(value.targets.length,2);
+  assert.equal(Object.hasOwn(value.targets[0],"token"),false);
+  assert.match((await h.send({type:"selectTarget",serverId:"unknown",replId:"bash"})).error,/Unknown target/);
+  await h.send({type:"selectTarget",serverId:"s",replId:"python"});
+  assert.equal((await h.send({type:"target"})).value.replId,"python");
+  assert.equal(h.calls.length,0);
 });

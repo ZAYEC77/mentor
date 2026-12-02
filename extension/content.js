@@ -16,6 +16,7 @@
     else {const range=document.createRange();range.selectNodeContents(editor);range.collapse(false);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);}
     return document.execCommand("insertText",false,text);
   }
+  if(typeof MentorSidebar!=="undefined")MentorSidebar.insertResult=insert;
   // Only decorate submitted messages, never the composer or an inline editor.
   const messageSelector=[
     '[data-message-author-role]',
@@ -93,6 +94,7 @@
               reply=await request({type:"poll",...identity,executionId:reply.executionId});
             }
             }finally{stop.remove();live.remove();}
+            if(activity&&reply.executionId)activity.executionId=reply.executionId;
             ({result,label}=reply);
           } catch (error) {
             result={status:"request failed",output:String(error.message||error),unconfirmed:true};
