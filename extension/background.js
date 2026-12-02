@@ -2,6 +2,11 @@ const ready = chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS
 async function handle(m, sender) {
   await ready;
   const {servers=[], selected=null, autoInsert=true, sessionMode=true, sessionEpoch=0, sessionSalt=""} = await chrome.storage.local.get(["servers","selected","autoInsert","sessionMode","sessionEpoch","sessionSalt"]);
+  if(m.type==="targets")return {selected,targets:servers.flatMap(s=>s.repls.map(r=>({serverId:s.id,replId:r.id,label:s.name+" / "+r.name})))};
+  if(m.type==="selectTarget"){
+    if(!servers.some(s=>s.id===m.serverId&&s.repls.some(r=>r.id===m.replId)))throw Error("Unknown target");
+    await chrome.storage.local.set({selected:{serverId:m.serverId,replId:m.replId}});return {ok:true};
+  }
   const server = servers.find(s => s.id === selected?.serverId);
   const repl = server?.repls.find(r => r.id === selected?.replId);
   if (!server || !repl) throw Error("Choose a REPL in the Mentor popup first.");
