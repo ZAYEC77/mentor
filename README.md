@@ -42,7 +42,9 @@ Status is ok, error or timeout. HTTP errors represent transport/request failures
     node --check extension/background.js
     node --check extension/content.js
     node --check extension/popup.js
-    node --test tests/execution.test.js
+    node --test tests/*.test.js
 
-Manual Chrome checks: dynamic code blocks, duplicate prevention, server selection, permission denial, expired token, timeout, existing composer text, navigation during execution, and disabled auto-insertion. ChatGPT DOM is not a stable public API; selectors and composer insertion require browser testing. No streaming, cancellation, durable storage or per-conversation target selection in this version. Test reset, state retention, session isolation, and timeouts before deploying.
+GitHub Actions runs the Python tests, JavaScript syntax and manifest checks, all Node regression tests, and a restricted Docker smoke test on pull requests and pushes to main. The background tests use mocked Chrome storage and HTTP, not a live server.
+
+Manual Chrome checks: dynamic code blocks, duplicate prevention, server selection, permission denial, expired token, timeout, existing composer text, navigation during execution, and disabled auto-insertion. Also verify the modal editor, Restore original, Escape, Ctrl/Cmd+Enter, per-run auto-insert, and reopening after navigation or DOM removal. ChatGPT DOM is not a stable public API; selectors and composer insertion require browser testing. No streaming, cancellation, durable storage or per-conversation target selection in this version. Test reset, state retention, session isolation, and timeouts before deploying.
 
