@@ -38,21 +38,25 @@ const MentorExecution = (() => {
     dialog.setAttribute("aria-labelledby", "mentor-title");
     dialog.innerHTML = reset
       ? '<h2 id="mentor-title">Reset REPL session?</h2><p id="target"></p><p>Interpreter state will be lost.</p><div class="footer"><button id="cancel" autofocus>Cancel</button><button id="execute" class="primary">Reset session</button></div>'
-      : '<h2 id="mentor-title">Execute with Mentor</h2><p id="target"></p><div class="row"><label for="code">Code to execute</label><button id="restore" class="restore">Restore original</button></div><textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" autofocus></textarea><div class="row"><small id="count"></small><small>Ctrl / Cmd + Enter to execute</small></div><label class="check"><input type="checkbox" id="auto"> Insert code and output into composer</label><div class="footer"><button id="cancel">Cancel</button><button id="execute" class="primary">Execute</button></div>';
+      : '<h2 id="mentor-title">Execute with Mentor</h2><p id="target"></p><div class="row"><label for="code">Code to execute</label><button id="restore" class="restore">Restore original</button></div><textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" autofocus></textarea><div class="row"><small id="count"></small><small>Ctrl / Cmd + Enter to execute</small></div><div id="timeout-row" hidden><label for="timeout">Timeout (seconds)</label><input id="timeout" type="number" min="1" step="1"></div><label class="check"><input type="checkbox" id="auto"> Insert code and output into composer</label><div class="footer"><button id="cancel">Cancel</button><button id="execute" class="primary">Execute</button></div>';
     shadow.append(style, dialog);
     const $ = id => dialog.querySelector("#" + id);
     $("target").textContent = target.label + " · " + target.url + (target.persistent ? " · Persistent session" : " · Stateless");
     const editor = $("code");
+    const timeout = $("timeout");
+    const timeoutEnabled = !!(timeout && target.asyncExecution && Number.isInteger(target.maxTimeout) && target.maxTimeout>=1);
+    if(timeoutEnabled){$("timeout-row").hidden=false;timeout.max=String(target.maxTimeout);timeout.value=String(target.defaultTimeout??target.maxTimeout);}
     let updateEditor = () => {};
     if (editor) {
       editor.value = source;
       $("auto").checked = target.autoInsert;
       const update = () => {
         $("count").textContent = editor.value.split("\n").length + " lines · " + editor.value.length + " characters" + (editor.value !== source ? " · Modified" : "");
-        $("execute").disabled = !editor.value.trim() || editor.value.length > 65536;
+        $("execute").disabled = !editor.value.trim() || editor.value.length > 65536 || (timeoutEnabled && (!Number.isInteger(timeout.valueAsNumber) || !timeout.validity.valid));
       };
       updateEditor = update;
       editor.addEventListener("input", update);
+      timeout?.addEventListener("change", update);
       $("restore").addEventListener("click", e => {
         if (!e.isTrusted) return;
         editor.value = source; update(); editor.focus();
@@ -73,9 +77,10 @@ const MentorExecution = (() => {
         resolve(value);
       };
       const approve = e => {
+        updateEditor();
         if (!e.isTrusted || $("execute").disabled) return;
         if (!host.isConnected || !isCurrent()) {finish(null); return;}
-        finish(reset ? true : {code: editor.value, autoInsert: $("auto").checked});
+        finish(reset ? true : {code: editor.value, autoInsert: $("auto").checked, ...(timeoutEnabled?{timeoutSeconds:timeout.valueAsNumber}:{})});
       };
       $("execute").addEventListener("click", approve);
       $("cancel").addEventListener("click", () => finish(null));
