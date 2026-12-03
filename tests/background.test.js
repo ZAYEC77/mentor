@@ -131,6 +131,9 @@ test("target selector returns no credentials and rejects unknown targets",async(
 test("open terminal preserves session identity without exposing token or executing code",async()=>{
   const h=harness();
   h.state.servers[0].repls[0].async_execution=true;
+  const {value:legacy}=await h.send({type:"target"});
+  assert.match((await h.send({...execute(legacy),type:"openTerminal"})).error,/does not advertise/);
+  h.state.servers[0].repls[0].web_terminal=true;
   const {value:t}=await h.send({type:"target"});
   const reply=await h.send({...execute(t),type:"openTerminal"});
   assert.equal(reply.value.ok,true);
