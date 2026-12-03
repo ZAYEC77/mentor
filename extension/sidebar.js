@@ -36,7 +36,8 @@ const MentorSidebar = (() => {
     connectionInfo.textContent=connected?"● Connected":selected?"● Not verified":"● Disconnected";
     connectionInfo.style.color=connected?"#22a06b":"GrayText";
     targetSelect.disabled=busy||selecting;
-    terminalButton.disabled=!selected?.persistent||!selected.asyncExecution;
+    terminalButton.disabled=!selected?.persistent||!selected.asyncExecution||!selected.webTerminal;
+    terminalButton.title=selected?.webTerminal?"Open shared REPL in browser":"Web Terminal not advertised by server; refresh discovery in popup";
     changeButton.disabled=busy||!selected?.persistent;
     runButton.disabled=busy||!selected;
     cwdButton.disabled=busy||!selected?.persistent;
