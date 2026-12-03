@@ -23,7 +23,7 @@ function updateOptions(){
   $("session").dataset.signature=signature;
  }
  $("session").value=selected;
- $("sessioninfo").textContent=selected?"Session ID: "+selected:"No session selected";
+ $("sessioninfo").textContent=selected?"Session ID: "+selected+(sessionMeta?" · "+sessionMeta.status+(sessionMeta.pid?" · PID "+sessionMeta.pid:"")+(sessionMeta.cwd?" · "+sessionMeta.cwd:""):""):"No session selected";
  $("run").disabled=busy||!selected||!!active||!verified;
  $("stop").disabled=!active||!verified;
  $("new").disabled=busy;
@@ -43,6 +43,8 @@ function render(jobs){
  node.replaceChildren(fragment);node.scrollTop=pinned?node.scrollHeight:scroll;
 }
 let refreshing=false, revision=0, verified=false;
+const completedCache=new Map();
+let sessionMeta=null;
 async function refresh(){
  if(!token||refreshing)return;
  refreshing=true;const g=generation, rev=revision;
@@ -58,9 +60,15 @@ async function refresh(){
   const jobs=executions.filter(j=>j.session_id===id&&j.repl_id===repl).sort((a,b)=>a.started_at-b.started_at);
   if(!busy)active=jobs.find(j=>j.status==="running")?.execution_id||null;
   // Load bounded snapshots for the most recent commands, including active output.
-  const snapshots=await Promise.all(jobs.slice(-20).map(j=>api("executions/"+j.execution_id).catch(()=>j)));
+  const [snapshots,meta]=await Promise.all([Promise.all(jobs.slice(-20).map(async j=>{
+    if(j.status!=="running"&&completedCache.has(j.execution_id))return completedCache.get(j.execution_id);
+    try{const snapshot=await api("executions/"+j.execution_id);
+      if(g===generation&&snapshot.status!=="running"){completedCache.set(j.execution_id,snapshot);while(completedCache.size>128)completedCache.delete(completedCache.keys().next().value);}
+      return snapshot;
+    }catch{return j;}
+  })),id?api("sessions/"+id).catch(()=>null):null]);
   if(g!==generation||rev!==revision||id!==selected||repl!==$("repl").value)return;
-  render(snapshots);verified=true;status("Connected");updateOptions();
+  sessionMeta=meta;render(snapshots);verified=true;status("Connected");updateOptions();
  }catch(e){if(g===generation){verified=false;status(e.message+" · reconnecting");updateOptions();}}
  finally{refreshing=false;}
 }
@@ -73,10 +81,10 @@ $("connect").onclick=async()=>{
   const g=generation;status("Connected");await refresh();if(g===generation&&token)timer=setInterval(refresh,1500);
  }catch(e){token="";status(e.message);}finally{$("connect").disabled=false;}
 };
-$("disconnect").onclick=()=>{generation++;revision++;verified=false;clearInterval(timer);timer=null;token="";selected="";active=null;busy=false;localSessions.clear();$("transcript").replaceChildren();$("code").value="";$("console").hidden=true;$("login").hidden=false;status("Disconnected");};
-$("repl").onchange=()=>{revision++;verified=false;selected="";active=null;render([]);updateOptions();refresh();};
-$("session").onchange=()=>{revision++;verified=false;selected=$("session").value;active=null;render([]);updateOptions();refresh();};
-$("new").onclick=()=>{revision++;verified=false;const id=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");addSession(id,$("repl").value);selected=id;active=null;render([]);updateOptions();refresh();};
+$("disconnect").onclick=()=>{generation++;revision++;verified=false;clearInterval(timer);timer=null;token="";selected="";active=null;busy=false;localSessions.clear();completedCache.clear();sessionMeta=null;$("transcript").replaceChildren();$("code").value="";$("console").hidden=true;$("login").hidden=false;status("Disconnected");};
+$("repl").onchange=()=>{revision++;verified=false;sessionMeta=null;selected="";active=null;render([]);updateOptions();refresh();};
+$("session").onchange=()=>{revision++;verified=false;sessionMeta=null;selected=$("session").value;active=null;render([]);updateOptions();refresh();};
+$("new").onclick=()=>{revision++;verified=false;sessionMeta=null;const id=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");addSession(id,$("repl").value);selected=id;active=null;render([]);updateOptions();refresh();};
 async function run(){
  const code=$("code").value, timeout=Number($("timeout").value), id=selected, repl=$("repl").value,g=generation;
  if(busy||active||!verified||!validId(id)||!code.trim()||code.length>65536||!Number.isInteger(timeout)||timeout<1||timeout>1800)return;
