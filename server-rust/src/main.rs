@@ -92,7 +92,7 @@ fn authorized(a:&App,h:&HeaderMap)->bool{h.get("authorization").and_then(|v|v.to
 fn valid_id(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 async fn repls(State(a):State<Arc<App>>,h:HeaderMap)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
- Json(json!({"repls":[{"id":"bash","name":"Bash","persistent":true,"async_execution":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800},{"id":"python","name":"Python","persistent":true,"async_execution":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800}]})).into_response()
+ Json(json!({"repls":[{"id":"bash","name":"Bash","persistent":true,"async_execution":true,"web_terminal":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800},{"id":"python","name":"Python","persistent":true,"async_execution":true,"web_terminal":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800}]})).into_response()
 }
 #[derive(Deserialize)]
 struct Request{repl_id:String,code:String,session_id:Option<String>,timeout_seconds:Option<u64>}
@@ -135,7 +135,7 @@ async fn start_execution(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Respo
  tokio::spawn(async move{
   let response=execute_controlled(a.clone(),h,body,Some(control)).await;
   let status=response.status();
-  let result=match axum::body::to_bytes(response.into_body(),262144).await{
+  let result=match axum::body::to_bytes(response.into_body(),1048576).await{
    Ok(bytes)=>serde_json::from_slice::<Value>(&bytes).unwrap_or(json!({})),Err(_)=>json!({})
   };
   let mut jobs=a.jobs.lock().await;
