@@ -176,7 +176,7 @@ fn process_cwd(pid:i32)->Option<String>{
   let size=std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
   let n=unsafe{libc::proc_pidinfo(pid,libc::PROC_PIDVNODEPATHINFO,0,(&mut info as *mut libc::proc_vnodepathinfo).cast(),size)};
   if n!=size{return None;}
-  let bytes=info.pvi_cdir.vip_path.iter().map(|&c|c as u8).take_while(|&c|c!=0).collect::<Vec<_>>();
+  let bytes=info.pvi_cdir.vip_path.iter().flatten().map(|&c|c as u8).take_while(|&c|c!=0).collect::<Vec<_>>();
   if bytes.is_empty(){None}else{Some(String::from_utf8_lossy(&bytes).into_owned())}
  }
  #[cfg(not(any(target_os="linux",target_os="macos")))]
