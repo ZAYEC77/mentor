@@ -16,9 +16,9 @@ async function handle(m, sender) {
   if (persistent && !sessionSalt) throw Error("Open Mentor popup to initialize sessions.");
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([sessionSalt,server.id,repl.id,scope,sessionEpoch])));
   const sessionId = persistent ? Array.from(new Uint8Array(bytes), b=>b.toString(16).padStart(2,"0")).join("") : null;
-  const configBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([server.url,server.name,repl.name,persistent,repl.async_execution===true,repl.default_timeout_seconds,repl.max_timeout_seconds])));
+  const configBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([server.url,server.name,repl.name,persistent,repl.async_execution===true,repl.web_terminal===true,repl.default_timeout_seconds,repl.max_timeout_seconds])));
   const targetVersion = Array.from(new Uint8Array(configBytes), b=>b.toString(16).padStart(2,"0")).join("");
-  const target = {defaultTimeout:repl.default_timeout_seconds??null,maxTimeout:repl.max_timeout_seconds??null,asyncExecution:repl.async_execution===true,targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
+  const target = {defaultTimeout:repl.default_timeout_seconds??null,maxTimeout:repl.max_timeout_seconds??null,asyncExecution:repl.async_execution===true,webTerminal:repl.web_terminal===true,targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
   if (m.type === "target") return target;
   if (!["execute","reset","poll","cancel","list","metadata","openTerminal"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId || m.targetVersion !== targetVersion) throw Error("Target changed; try again.");
   if (m.type === "reset" && !persistent) throw Error("No persistent session");
@@ -27,7 +27,7 @@ async function handle(m, sender) {
   const url = new URL(server.url);
   if (!["http:","https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error("Invalid server URL.");
   if(m.type==="openTerminal"){
-    if(!persistent||!target.asyncExecution)throw Error("Persistent async REPL required");
+    if(!persistent||!target.asyncExecution||!target.webTerminal)throw Error("Server does not advertise Web Terminal; refresh server discovery in the popup");
     const terminal=new URL(server.url.replace(/\/$/,"")+"/terminal");
     terminal.hash=new URLSearchParams({session:sessionId,repl:repl.id}).toString();
     await chrome.tabs.create({url:terminal.href});return {ok:true};
@@ -44,7 +44,7 @@ async function handle(m, sender) {
   if (!response.ok) throw Error("REPL server HTTP "+response.status);
   if (m.type==="reset") return target;
   const reader = response.body.getReader(); let size=0; const decoder=new TextDecoder(); let raw="";
-  try { while(true){const {done,value}=await reader.read(); if(done)break; size+=value.byteLength; if(size>262144)throw Error("Response too large"); raw+=decoder.decode(value,{stream:true});} raw+=decoder.decode(); } finally { await reader.cancel().catch(()=>{}); }
+  try { while(true){const {done,value}=await reader.read(); if(done)break; size+=value.byteLength; if(size>1048576)throw Error("Response too large"); raw+=decoder.decode(value,{stream:true});} raw+=decoder.decode(); } finally { await reader.cancel().catch(()=>{}); }
   const result=JSON.parse(raw);
   if(m.type==="metadata"){
     if(!["idle","running","not_started"].includes(result.status)||result.repl_id&&result.repl_id!==repl.id)throw Error("Invalid session metadata");
