@@ -18,7 +18,7 @@ def api(path, payload=None):
     with urllib.request.urlopen(request, timeout=10) as response:
         return json.load(response)
 
-def connect(execution_id, token=TOKEN):
+def connect(execution_id=None, token=TOKEN):
     url = urlsplit(URL)
     sock = socket.create_connection((url.hostname, url.port), timeout=10)
     stream = sock.makefile("rb")
@@ -37,13 +37,19 @@ def connect(execution_id, token=TOKEN):
         headers[k.lower()] = v.strip()
     assert headers["sec-websocket-accept"] == base64.b64encode(
         hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
-    data = json.dumps({"execution_id": execution_id, "token": token}).encode()
+    message = {"token": token}
+    if execution_id is not None:
+        message["execution_id"] = execution_id
+    send(sock, message)
+    return sock, stream
+
+def send(sock, message):
+    data = json.dumps(message).encode()
     mask = os.urandom(4)
     size = bytes([128 | len(data)]) if len(data) < 126 else bytes([254]) + struct.pack("!H", len(data))
     sock.sendall(b"\x81" + size + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
-    return sock, stream
 
-def receive(stream):
+def receive_message(stream):
     header = stream.read(2)
     if not header:
         return None
@@ -60,7 +66,11 @@ def receive(stream):
     if opcode == 8:
         return None
     assert opcode == 1 and header[0] & 128
-    return json.loads(payload)["execution"]
+    return json.loads(payload)
+
+def receive(stream):
+    message = receive_message(stream)
+    return None if message is None else message["execution"]
 
 def main():
     job = api("/v1/executions", {"repl_id": "bash", "code": "echo first; sleep 2; echo second"})
@@ -89,7 +99,29 @@ def main():
     sock, stream = connect(execution_id)
     with sock, stream:
         assert receive(stream) == snapshot
-    print("WebSocket authentication, reconnect and HTTP recovery passed")
+    # A single authenticated connection can follow multiple jobs and remain
+    # open after terminal snapshots. Use separate persistent sessions.
+    jobs = [api("/v1/executions", {"repl_id": "bash", "code": "sleep 1; echo multiplex",
+            "session_id": os.urandom(32).hex()}) for _ in range(2)]
+    ids = {j["execution_id"] for j in jobs}
+    sock, stream = connect()
+    with sock, stream:
+        assert receive_message(stream) == {"type": "ready"}
+        for job_id in ids:
+            send(sock, {"type": "subscribe", "execution_id": job_id})
+        finished = set()
+        while finished != ids:
+            snapshot = receive(stream)
+            assert snapshot["execution_id"] in ids
+            if snapshot["status"] != "running":
+                assert snapshot["status"] == "ok"
+                assert snapshot["output"] == "multiplex\n"
+                finished.add(snapshot["execution_id"])
+        send(sock, {"type": "ping"})
+        assert receive_message(stream) == {"type": "pong"}
+        send(sock, {"type": "subscribe", "execution_id": execution_id})
+        assert receive(stream) == api("/v1/executions/" + execution_id)
+    print("WebSocket authentication, reconnect, multiplexing and HTTP recovery passed")
 
 if __name__ == "__main__":
     main()
