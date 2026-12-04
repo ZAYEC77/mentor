@@ -71,3 +71,11 @@ GitHub Actions runs the Python tests, JavaScript syntax and manifest checks, all
 
 Manual Chrome checks: dynamic code blocks, duplicate prevention, server selection, permission denial, expired token, timeout, existing composer text, navigation during execution, and explicit result insertion. Also verify the modal editor, Restore original, Escape, Ctrl/Cmd+Enter, both result insertion modes, and reopening after navigation or DOM removal. ChatGPT DOM is not a stable public API; selectors and composer insertion require browser testing. Async output snapshots and cancellation are supported. SSE, durable storage and per-conversation target selection are not supported. Test reset, state retention, session isolation, and timeouts before deploying.
 
+
+## Rust server latency diagnostics
+
+Run `RUST_LOG=debug ./mentor-server --config config.toml` to enable detailed timing events on stderr. The default (`info`) reports execution summaries; `warn` reports summaries taking at least 1000 ms; `off` disables these diagnostics. `trace` currently has the same detail as `debug`. Only these simple level names are supported, not tracing filter directives.
+
+For async executions, search for `request_id=<execution_id>` to correlate acceptance, task scheduling, session registry lock, interpreter startup, pipe write, first pipe read, completion marker, result publication and polling. Synchronous executions get a generated request ID. Durations use a monotonic clock; `ts_ms` is Unix wall-clock milliseconds for comparing events across requests. First pipe read can include the completion marker rather than user output; pipe write and read overlap. A read timeout is an internal 100 ms polling interval, not necessarily an execution failure. Session busy requests fail immediately rather than waiting for the session lock.
+
+Compare `async_result_published` with the first subsequent `poll_response_ready status=terminal` timestamp to estimate client polling delay. Server timings do not include network transfer or browser rendering. The diagnostic events never include command text, output, authorization headers or tokens. Existing startup token display is unchanged; do not share raw startup logs without redacting it. No HTTP protocol or execution timeout changes are introduced.
