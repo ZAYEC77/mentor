@@ -91,9 +91,9 @@
               approval.progress(reply);
               if(activity) MentorSidebar.progress(activity,reply);
               status.textContent="Running · "+reply.executionId.slice(0,8);
-              await new Promise(resolve=>setTimeout(resolve,1000));
+              if(!reply.websocketExecution)await new Promise(resolve=>setTimeout(resolve,1000));
               if(location.href!==page) throw Error("Conversation changed; execution continues on server");
-              reply=await request({type:"poll",...identity,executionId:reply.executionId});
+              reply=await request({type:"poll",...identity,executionId:reply.executionId,wait:true,previousOutput:reply.output||""});
             }
             }finally{stop.remove();live.remove();}
             if(activity&&reply.executionId)activity.executionId=reply.executionId;
