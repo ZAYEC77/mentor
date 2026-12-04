@@ -1,6 +1,8 @@
 const ready = chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
 async function handle(m, sender) {
   await ready;
+  if(m.type==="getSidebarWidth"){const {sidebarWidth=420}=await chrome.storage.local.get(["sidebarWidth"]);return Number.isInteger(sidebarWidth)&&sidebarWidth>=1&&sidebarWidth<=16384?sidebarWidth:420;}
+  if(m.type==="setSidebarWidth"){if(!Number.isInteger(m.width)||m.width<1||m.width>16384)throw Error("Invalid sidebar width");await chrome.storage.local.set({sidebarWidth:m.width});return {ok:true};}
   const {servers=[], selected=null, sessionMode=true, sessionEpoch=0, sessionSalt=""} = await chrome.storage.local.get(["servers","selected","sessionMode","sessionEpoch","sessionSalt"]);
   if(m.type==="targets")return {selected,targets:servers.flatMap(s=>s.repls.map(r=>({serverId:s.id,replId:r.id,label:s.name+" / "+r.name})))};
   if(m.type==="selectTarget"){
