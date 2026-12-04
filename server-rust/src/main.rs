@@ -1,4 +1,6 @@
 mod setup;
+mod diagnostics;
+use diagnostics::{Trace, millis};
 use axum::{body::Bytes,extract::{State,DefaultBodyLimit,Path},http::{HeaderMap,StatusCode},response::{Response,IntoResponse},routing::{get,post},Json,Router};
 use clap::Parser;
 use rand::{rngs::OsRng,RngCore};
@@ -54,34 +56,43 @@ impl Session{
   Ok(Self{child,pid,input,output,target:target.into(),last:Instant::now()})
  }
  #[cfg(test)]
- async fn run(&mut self,code:&str,seconds:u64)->(Value,bool){self.run_controlled(code,seconds,None).await}
- async fn run_controlled(&mut self,code:&str,seconds:u64,control:Option<Control>)->(Value,bool){
+ async fn run(&mut self,code:&str,seconds:u64)->(Value,bool){self.run_controlled(code,seconds,None,&Trace::new(random_hex())).await}
+ async fn run_controlled(&mut self,code:&str,seconds:u64,control:Option<Control>,trace:&Trace)->(Value,bool){
+  let run_start=Instant::now();
+  let mut first_read=None;let mut write_ms=None;let mut read_bytes=0usize;let mut read_chunks=0usize;let mut read_timeouts=0usize;let mut marker_ms=None;
   let marker=format!("MENTOR_{}",random_hex());
   let command=if self.target=="python"{format!("{marker} {}\n",STANDARD.encode(code))}else{format!("builtin eval {}; builtin printf '\\n{marker}:%s\\n' \"$?\"\n",shell_quote(code))};
   let mut captured=Vec::new();let mut pending=Vec::new();let mut truncated=false;let prefix=format!("\n{marker}:");
   let pid=self.pid;
   let mut interrupted=false;
+  trace.debug("shell_start",format_args!("repl={} pid={} timeout_seconds={} code_bytes={}",self.target,pid,seconds,code.len()));
   let result=tokio::time::timeout(Duration::from_secs(seconds),async{
    let input=&mut self.input;let output=&mut self.output;
    let read=async{let mut buf=[0u8;8192];let mut stop_at=None;loop{
     if control.as_ref().is_some_and(|c|c.0.load(Ordering::Relaxed))&&!interrupted{interrupted=true;unsafe{libc::kill(-pid,libc::SIGINT);};stop_at=Some(Instant::now()+Duration::from_millis(500));}
     if stop_at.is_some_and(|t|Instant::now()>=t){return Err(io::Error::new(io::ErrorKind::Interrupted,"cancelled"));}
-    let n=match tokio::time::timeout(Duration::from_millis(100),output.read(&mut buf)).await{Ok(r)=>r?,Err(_)=>continue};if n==0{return Err(io::Error::new(io::ErrorKind::UnexpectedEof,"interpreter exited"));}
+    let n=match tokio::time::timeout(Duration::from_millis(100),output.read(&mut buf)).await{Ok(r)=>r?,Err(_)=>{read_timeouts+=1;continue}};if n==0{return Err(io::Error::new(io::ErrorKind::UnexpectedEof,"interpreter exited"));}
+    if first_read.is_none(){first_read=Some(millis(run_start.elapsed()));trace.debug("first_pipe_read",format_args!("shell_elapsed_ms={:.3}",first_read.unwrap()));}
+    read_bytes+=n;read_chunks+=1;
     pending.extend_from_slice(&buf[..n]);
     if let Some(i)=pending.windows(prefix.len()).position(|w|w==prefix.as_bytes()){
      if let Some(end)=pending[i+prefix.len()..].iter().position(|b|*b==b'\n'){
-      if let Some(status)=std::str::from_utf8(&pending[i+prefix.len()..i+prefix.len()+end]).ok().and_then(|s|s.parse::<i32>().ok()){append(&mut captured,&pending[..i],&mut truncated);pending.clear();return Ok(status);}
+      if let Some(status)=std::str::from_utf8(&pending[i+prefix.len()..i+prefix.len()+end]).ok().and_then(|s|s.parse::<i32>().ok()){append(&mut captured,&pending[..i],&mut truncated);pending.clear();marker_ms=Some(millis(run_start.elapsed()));trace.debug("completion_marker",format_args!("shell_elapsed_ms={:.3} exit_code={status}",marker_ms.unwrap()));return Ok(status);}
      }
     }
     let p=prefix.as_bytes();let n=pending.windows(p.len()).position(|w|w==p).unwrap_or_else(||pending.len()-(1..p.len().min(pending.len()+1)).rev().find(|&n|pending.ends_with(&p[..n])).unwrap_or(0));
     if n>0{append(&mut captured,&pending[..n],&mut truncated);pending.drain(..n);}
     if let Some(c)=&control{*c.1.lock().unwrap()=(String::from_utf8_lossy(&captured).into_owned(),truncated);}
    }};
-   let (_,status)=tokio::try_join!(input.write_all(command.as_bytes()),read)?;Ok::<i32,io::Error>(status)
+   let write=async{let start=Instant::now();let result=input.write_all(command.as_bytes()).await;write_ms=Some(millis(start.elapsed()));trace.debug("stdin_write",format_args!("duration_ms={:.3} ok={}",write_ms.unwrap(),result.is_ok()));result};
+   let (_,status)=tokio::try_join!(write,read)?;Ok::<i32,io::Error>(status)
   }).await;
+  let finalize_start=Instant::now();
   append(&mut captured,&pending,&mut truncated);self.last=Instant::now();
   let (status,exit,lost)=if interrupted{("cancelled",None,true)}else{match result{Ok(Ok(0))=>("ok",Some(0),false),Ok(Ok(n))=>("error",Some(n),false),Ok(Err(_))=>("error",None,true),Err(_)=>("timeout",None,true)}};
-  (json!({"status":status,"output":String::from_utf8_lossy(&captured),"truncated":truncated,"exit_code":exit,"session_lost":lost}),lost)
+  let response=json!({"status":status,"output":String::from_utf8_lossy(&captured),"truncated":truncated,"exit_code":exit,"session_lost":lost});
+  trace.summary("shell_complete",run_start.elapsed(),format_args!("status={status} session_lost={lost} stdin_write_ms={write_ms:?} first_pipe_read_ms={first_read:?} marker_ms={marker_ms:?} read_bytes={read_bytes} read_chunks={read_chunks} read_timeouts={read_timeouts} output_bytes={} truncated={truncated} finalize_ms={:.3}",captured.len(),millis(finalize_start.elapsed())));
+  (response,lost)
  }
 }
 fn append(out:&mut Vec<u8>,data:&[u8],truncated:&mut bool){let n=(LIMIT-out.len()).min(data.len());out.extend_from_slice(&data[..n]);*truncated|=n<data.len();}
@@ -96,44 +107,57 @@ async fn repls(State(a):State<Arc<App>>,h:HeaderMap)->Response{
 }
 #[derive(Deserialize)]
 struct Request{repl_id:String,code:String,session_id:Option<String>,timeout_seconds:Option<u64>}
-async fn execute(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{execute_controlled(a,h,body,None).await}
-async fn execute_controlled(a:Arc<App>,h:HeaderMap,body:Bytes,control:Option<Control>)->Response{
+async fn execute(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{{let trace=Trace::new(random_hex());let response=execute_controlled(a,h,body,None,trace.clone()).await;trace.summary("sync_response_ready",trace.elapsed(),format_args!("http_status={}",response.status().as_u16()));response}}
+async fn execute_controlled(a:Arc<App>,h:HeaderMap,body:Bytes,control:Option<Control>,trace:Trace)->Response{
+ let parse_start=Instant::now();
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
  let Ok(r)=serde_json::from_slice::<Request>(&body)else{return error(StatusCode::BAD_REQUEST,"Invalid request");};
  if !matches!(r.repl_id.as_str(),"bash"|"python")||r.code.trim().is_empty()||r.code.len()>LIMIT||r.code.contains('\0')||r.timeout_seconds.is_some_and(|t|t==0||t>1800){return error(StatusCode::BAD_REQUEST,"Invalid request");}
+ trace.debug("request_validated",format_args!("repl={} persistent={} parse_ms={:.3}",r.repl_id,r.session_id.is_some(),millis(parse_start.elapsed())));
  let Some(id)=r.session_id else{
   let Ok(_permit)=a.stateless.try_acquire()else{return error(StatusCode::CONFLICT,"Runner busy");};
+  let spawn_start=Instant::now();
   let Ok(mut s)=Session::spawn(&r.repl_id,&a.config)else{return error(StatusCode::INTERNAL_SERVER_ERROR,"Execution failed");};
-  let(mut v,_)=s.run_controlled(&r.code,r.timeout_seconds.unwrap_or(a.config.timeout_seconds),control).await;v.as_object_mut().unwrap().remove("session_lost");return Json(v).into_response();
+  trace.debug("session_spawned",format_args!("duration_ms={:.3}",millis(spawn_start.elapsed())));
+  let(mut v,_)=s.run_controlled(&r.code,r.timeout_seconds.unwrap_or(a.config.timeout_seconds),control,&trace).await;v.as_object_mut().unwrap().remove("session_lost");return Json(v).into_response();
  };
  if !valid_id(&id){return error(StatusCode::BAD_REQUEST,"Invalid session");}
- let mut map=a.sessions.lock().await;let created=!map.contains_key(&id);
+ let lock_start=Instant::now();let mut map=a.sessions.lock().await;trace.debug("session_registry_locked",format_args!("wait_ms={:.3}",millis(lock_start.elapsed())));let created=!map.contains_key(&id);
  if created&&map.len()>=8{return error(StatusCode::CONFLICT,"Session limit reached");}
  let slot=map.entry(id.clone()).or_insert_with(||Arc::new(Mutex::new(None))).clone();
- let Ok(mut guard)=slot.try_lock_owned()else{return error(StatusCode::CONFLICT,"Session busy");};
+ let Ok(mut guard)=slot.try_lock_owned()else{trace.debug("session_busy",format_args!(""));return error(StatusCode::CONFLICT,"Session busy");};
+ trace.debug("session_acquired",format_args!("created={created}"));
+ let spawn_start=Instant::now();
  if guard.is_none(){match Session::spawn(&r.repl_id,&a.config){Ok(s)=>*guard=Some(s),Err(_)=>{map.remove(&id);return error(StatusCode::INTERNAL_SERVER_ERROR,"Session execution failed");}}}
+ if created{trace.debug("session_spawned",format_args!("duration_ms={:.3}",millis(spawn_start.elapsed())));}
  drop(map);
  if guard.as_ref().unwrap().target!=r.repl_id{return error(StatusCode::BAD_REQUEST,"Session target mismatch");}
  let job=tokio::spawn(async move{
-  let(mut v,lost)=guard.as_mut().unwrap().run_controlled(&r.code,r.timeout_seconds.unwrap_or(a.config.timeout_seconds),control).await;v["session_created"]=json!(created);
+  trace.debug("session_task_started",format_args!(""));
+  let(mut v,lost)=guard.as_mut().unwrap().run_controlled(&r.code,r.timeout_seconds.unwrap_or(a.config.timeout_seconds),control,&trace).await;v["session_created"]=json!(created);
   if lost{let mut map=a.sessions.lock().await;map.remove(&id);*guard=None;}v
  });
  match job.await{Ok(v)=>Json(v).into_response(),Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Execution failed")}
 }
 fn now_seconds()->u64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()}
 async fn start_execution(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{
+ let accepted_start=Instant::now();
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
  let Ok(r)=serde_json::from_slice::<Request>(&body)else{return error(StatusCode::BAD_REQUEST,"Invalid request");};
  if !matches!(r.repl_id.as_str(),"bash"|"python")||r.code.trim().is_empty()||r.code.len()>LIMIT||r.code.contains('\0')||r.timeout_seconds.is_some_and(|t|t==0||t>1800)||r.session_id.as_ref().is_some_and(|id|!valid_id(id)){return error(StatusCode::BAD_REQUEST,"Invalid request");}
  let mut jobs=a.jobs.lock().await;
  jobs.retain(|_,j|j["finished_at"].as_u64().map(|t|now_seconds().saturating_sub(t)<1800).unwrap_or(true));
  if jobs.len()>=128||jobs.values().filter(|j|j["status"]=="running").count()>=8{return error(StatusCode::CONFLICT,"Execution limit reached");}
- let id=random_hex();
+ let id=random_hex();let trace=Trace::from_start(id.clone(),accepted_start);
+ trace.debug("async_registry_locked",format_args!(""));
  let initial=json!({"code":r.code,"execution_id":id,"status":"running","output":"","repl_id":r.repl_id,"session_id":r.session_id,"started_at":now_seconds(),"timeout_seconds":r.timeout_seconds.unwrap_or(a.config.timeout_seconds)});
  let control=Arc::new((AtomicBool::new(false),std::sync::Mutex::new((String::new(),false))));
  a.controls.lock().await.insert(id.clone(),control.clone());jobs.insert(id.clone(),initial.clone());drop(jobs);
+ trace.debug("async_accepted",format_args!(""));
  tokio::spawn(async move{
-  let response=execute_controlled(a.clone(),h,body,Some(control)).await;
+  trace.debug("async_task_started",format_args!(""));
+  let response=execute_controlled(a.clone(),h,body,Some(control),trace.clone()).await;
+  trace.debug("async_response_ready",format_args!("http_status={}",response.status().as_u16()));
   let status=response.status();
   let result=match axum::body::to_bytes(response.into_body(),1048576).await{
    Ok(bytes)=>serde_json::from_slice::<Value>(&bytes).unwrap_or(json!({})),Err(_)=>json!({})
@@ -146,13 +170,16 @@ async fn start_execution(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Respo
    job["finished_at"]=json!(now_seconds());
   }
   a.controls.lock().await.remove(&id);
+  drop(jobs);
+  trace.summary("async_result_published",trace.elapsed(),format_args!("http_status={}",status.as_u16()));
  });
  (StatusCode::ACCEPTED,Json(initial)).into_response()
 }
 async fn execution_status(State(a):State<Arc<App>>,h:HeaderMap,Path(id):Path<String>)->Response{
+ let poll_start=Instant::now();
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
  let jobs=a.jobs.lock().await;
- match jobs.get(&id){Some(j)=>{let mut v=j.clone();if let Some(c)=a.controls.lock().await.get(&id){let p=c.1.lock().unwrap();v["output"]=json!(p.0);v["truncated"]=json!(p.1);}Json(v).into_response()},None=>error(StatusCode::NOT_FOUND,"Not found")}
+ match jobs.get(&id){Some(j)=>{let mut v=j.clone();if let Some(c)=a.controls.lock().await.get(&id){let p=c.1.lock().unwrap();v["output"]=json!(p.0);v["truncated"]=json!(p.1);}let status=if v["status"]=="running"{"running"}else{"terminal"};let response=Json(v).into_response();Trace::from_start(id.clone(),poll_start).debug("poll_response_ready",format_args!("status={status}"));response},None=>error(StatusCode::NOT_FOUND,"Not found")}
 }
 async fn cancel_execution(State(a):State<Arc<App>>,h:HeaderMap,Path(id):Path<String>)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
@@ -266,7 +293,7 @@ cat_placeholder='unused'
   let mut session=Session::spawn("bash",&Config::default()).unwrap();
   let control=Arc::new((AtomicBool::new(false),std::sync::Mutex::new((String::new(),false))));
   let observer=control.clone();
-  let run=tokio::spawn(async move{session.run_controlled("echo ready; sleep 20",30,Some(control)).await});
+  let run=tokio::spawn(async move{session.run_controlled("echo ready; sleep 20",30,Some(control),&Trace::new(random_hex())).await});
   tokio::time::timeout(Duration::from_secs(5),async{
    loop{if observer.1.lock().unwrap().0.contains("ready"){break;}tokio::time::sleep(Duration::from_millis(20)).await;}
   }).await.unwrap();
