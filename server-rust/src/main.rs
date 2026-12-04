@@ -98,7 +98,7 @@ impl Session{
 }
 fn append(out:&mut Vec<u8>,data:&[u8],truncated:&mut bool){let n=(LIMIT-out.len()).min(data.len());out.extend_from_slice(&data[..n]);*truncated|=n<data.len();}
 type Slot=Arc<Mutex<Option<Session>>>;
-struct App{config:Config,token:String,sessions:Mutex<HashMap<String,Slot>>,stateless:Semaphore,jobs:Mutex<HashMap<String,Value>>,controls:Mutex<HashMap<String,Control>>,ws_slots:Semaphore}
+struct App{config:Config,token:String,sessions:Mutex<HashMap<String,Slot>>,stateless:Semaphore,jobs:Mutex<HashMap<String,Value>>,controls:Mutex<HashMap<String,Control>>,ws_slots:Arc<Semaphore>}
 fn error(status:StatusCode,msg:&str)->Response{(status,Json(json!({"error":msg}))).into_response()}
 fn authorized(a:&App,h:&HeaderMap)->bool{h.get("authorization").and_then(|v|v.to_str().ok()).and_then(|s|s.strip_prefix("Bearer ")).map(|s|bool::from(s.as_bytes().ct_eq(a.token.as_bytes()))).unwrap_or(false)}
 fn valid_id(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
@@ -252,7 +252,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
  let token=match std::env::var("MENTOR_TOKEN"){Ok(s) if s.len()>=32=>s,Ok(_)=>return Err("MENTOR_TOKEN must be at least 32 characters".into()),Err(std::env::VarError::NotPresent)=>random_hex(),Err(e)=>return Err(e.into())};
  let listener=tokio::net::TcpListener::bind(&config.bind).await?;
  eprintln!("Mentor listening on {}",listener.local_addr()?);eprintln!("Mentor token: {token}");
- let a=Arc::new(App{config,token,sessions:Mutex::new(HashMap::new()),stateless:Semaphore::new(1),jobs:Mutex::new(HashMap::new()),controls:Mutex::new(HashMap::new()),ws_slots:Semaphore::new(32)});
+ let a=Arc::new(App{config,token,sessions:Mutex::new(HashMap::new()),stateless:Semaphore::new(1),jobs:Mutex::new(HashMap::new()),controls:Mutex::new(HashMap::new()),ws_slots:Arc::new(Semaphore::new(32))});
  let reaper=a.clone();tokio::spawn(async move{loop{tokio::time::sleep(Duration::from_secs(30)).await;let mut map=reaper.sessions.lock().await;map.retain(|_,slot|match slot.try_lock(){Ok(g)=>g.as_ref().map(|s|s.last.elapsed()<Duration::from_secs(reaper.config.idle_seconds)).unwrap_or(false),Err(_)=>true});}});
  let app=Router::new().route("/ws/v1",get(websocket::upgrade)).route("/terminal",get(web_terminal)).route("/terminal.js",get(web_terminal_js)).route("/v1/repls",get(repls)).route("/v1/execute",post(execute)).route("/v1/executions",get(list_executions).post(start_execution)).route("/v1/executions/:id",get(execution_status)).route("/v1/executions/:id/cancel",post(cancel_execution)).route("/v1/sessions/reset",post(reset)).route("/v1/sessions/:id",get(session_metadata)).layer(DefaultBodyLimit::max(400000)).with_state(a.clone());
  axum::serve(listener,app).with_graceful_shutdown(async{let mut term=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");tokio::select!{_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}}).await?;
