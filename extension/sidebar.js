@@ -6,17 +6,17 @@ const MentorSidebar = (() => {
   let metadata=null;
   const pending=new Set();
   // Dismissals are tab-local and suppress rediscovery of the same server execution.
-  const dismissed=new Map();
+  const dismissed=new Set();
   const executionKey=(target,id)=>JSON.stringify([key(target),id]);
   function dismiss(record){
     if(record.inline||record.status==='running'||record.durationMs===undefined)return false;
-    if(record.executionId)dismissed.set(executionKey(record.target,record.executionId),Date.now());
+    if(record.executionId)dismissed.add(executionKey(record.target,record.executionId));
     const index=records.indexOf(record);if(index<0)return false;
     records.splice(index,1);return true;
   }
   function recordText(record){
     const result={status:record.status,output:record.output??'',exitCode:record.exitCode,sessionLost:record.sessionLost,sessionCreated:record.sessionCreated,truncated:record.truncated,unconfirmed:record.unconfirmed};
-    if(record.recovered)return '\n\nMentor history ('+record.target.label.replace(/[\\r\\n]/g,' ')+') · '+record.status+'\nCommand text unavailable after reconnect.\n'+(record.unconfirmed?'Execution outcome unknown; do not retry automatically.\n':'')+'Output:\n'+MentorExecution.fence(result.output,'text')+'\n'+(Number.isInteger(result.exitCode)?'Exit code: '+result.exitCode+'\n':'')+(result.truncated?'Output truncated\n':'')+(result.sessionLost?'Session lost\n':'');
+    if(record.recovered)return '\n\nMentor history ('+record.target.label.replace(/[\r\n]/g,' ')+') · '+record.status+'\nCommand text unavailable after reconnect.\n'+(record.unconfirmed?'Execution outcome unknown; do not retry automatically.\n':'')+'Output:\n'+MentorExecution.fence(result.output,'text')+'\n'+(Number.isInteger(result.exitCode)?'Exit code: '+result.exitCode+'\n':'')+(result.truncated?'Output truncated\n':'')+(result.sessionLost?'Session lost\n':'');
     return MentorExecution.format({result,code:record.code,language:({bash:'bash',python:'python',zsh:'zsh'})[record.target.replId]||''});
   }
   function iconButton(name,paths){
@@ -200,15 +200,15 @@ const MentorSidebar = (() => {
     const toggle=el("button","Mentor"); toggle.setAttribute("aria-expanded","false");
     panel=el("aside"); panel.hidden=true; panel.setAttribute("aria-label","Mentor execution monitor");
     const handle=el("div");handle.className="resize-handle";handle.hidden=true;handle.tabIndex=0;handle.setAttribute("role","separator");handle.setAttribute("aria-orientation","vertical");handle.setAttribute("aria-label","Resize Mentor sidebar");
-    let preferredWidth=420, dragging=null;
+    let preferredWidth=420, dragging=null, widthChanged=false;
     const bounds=()=>{const max=Math.max(1,Math.floor(window.innerWidth*.95));return [Math.min(280,max),max];};
     function applyWidth(width,save=false){
       const [min,max]=bounds();const actual=Math.min(max,Math.max(min,Math.round(width)));
       host.style.setProperty("--mentor-sidebar-width",actual+"px");
       handle.setAttribute("aria-valuemin",String(min));handle.setAttribute("aria-valuemax",String(max));handle.setAttribute("aria-valuenow",String(actual));
-      if(save){preferredWidth=actual;request({type:"setSidebarWidth",width:actual}).catch(()=>{});}
+      if(save){widthChanged=true;preferredWidth=actual;request({type:"setSidebarWidth",width:actual}).catch(()=>{});}
     }
-    request({type:"getSidebarWidth"}).then(value=>{if(Number.isFinite(value)&&dragging===null){preferredWidth=value;applyWidth(value);}}).catch(()=>{});
+    request({type:"getSidebarWidth"}).then(value=>{if(Number.isFinite(value)&&dragging===null&&!widthChanged){preferredWidth=value;applyWidth(value);}}).catch(()=>{});
     applyWidth(preferredWidth);
     window.addEventListener("resize",()=>applyWidth(preferredWidth));
     handle.addEventListener("pointerdown",e=>{if(!e.isTrusted||e.button!==0)return;e.preventDefault();dragging=e.pointerId;handle.setPointerCapture(e.pointerId);});
