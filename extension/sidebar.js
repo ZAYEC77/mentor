@@ -5,6 +5,26 @@ const MentorSidebar = (() => {
   const cwdBySession=new Map();
   let metadata=null;
   const pending=new Set();
+  // Dismissals are tab-local and suppress rediscovery of the same server execution.
+  const dismissed=new Map();
+  const executionKey=(target,id)=>JSON.stringify([key(target),id]);
+  function dismiss(record){
+    if(record.inline||record.status==='running'||record.durationMs===undefined)return false;
+    if(record.executionId)dismissed.set(executionKey(record.target,record.executionId),Date.now());
+    const index=records.indexOf(record);if(index<0)return false;
+    records.splice(index,1);return true;
+  }
+  function recordText(record){
+    const result={status:record.status,output:record.output??'',exitCode:record.exitCode,sessionLost:record.sessionLost,sessionCreated:record.sessionCreated,truncated:record.truncated,unconfirmed:record.unconfirmed};
+    if(record.recovered)return '\n\nMentor history ('+record.target.label.replace(/[\\r\\n]/g,' ')+') · '+record.status+'\nCommand text unavailable after reconnect.\n'+(record.unconfirmed?'Execution outcome unknown; do not retry automatically.\n':'')+'Output:\n'+MentorExecution.fence(result.output,'text')+'\n'+(Number.isInteger(result.exitCode)?'Exit code: '+result.exitCode+'\n':'')+(result.truncated?'Output truncated\n':'')+(result.sessionLost?'Session lost\n':'');
+    return MentorExecution.format({result,code:record.code,language:({bash:'bash',python:'python',zsh:'zsh'})[record.target.replId]||''});
+  }
+  function iconButton(name,paths){
+    const button=el('button');button.type='button';button.className='history-action';button.title=name;button.setAttribute('aria-label',name);
+    const ns='http://www.w3.org/2000/svg', svg=document.createElementNS(ns,'svg');
+    for(const [k,v] of Object.entries({viewBox:'0 0 24 24',width:'16',height:'16',fill:'none',stroke:'currentColor','stroke-width':'1.8','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(k,v);
+    for(const d of paths){const path=document.createElementNS(ns,'path');path.setAttribute('d',d);svg.append(path);}button.append(svg);return button;
+  }
   async function request(message){const reply=await chrome.runtime.sendMessage(message);if(!reply||reply.error)throw Error(reply?.error||"No response");return reply.value;}
   const identity=t=>({serverId:t.serverId,replId:t.replId,sessionId:t.sessionId,targetVersion:t.targetVersion});
   const el = (tag, text) => { const node = document.createElement(tag); if(text !== undefined) node.textContent = text; return node; };
@@ -26,6 +46,7 @@ const MentorSidebar = (() => {
     record.durationMs = durationMs;
     record.output = String(result.output ?? "").slice(0,64000);
     record.sessionLost = !!result.sessionLost;
+    record.sessionCreated=!!result.sessionCreated;record.unconfirmed=!!result.unconfirmed;record.exitCode=result.exitCode;record.truncated=!!result.truncated||String(result.output??'').length>64000;
     if(result.sessionLost||result.unconfirmed||!record.recovered){cwdBySession.delete(key(record.target));if(selected&&key(selected)===key(record.target))metadata=null;}
     render();
   }
@@ -62,6 +83,16 @@ const MentorSidebar = (() => {
         const details=el("details"), summary=el("summary",record.status+" · "+(record.durationMs === undefined ? "awaiting server" : record.durationMs+" ms"));
         details.dataset.record=String(record.localId);details.open=expanded.has(details.dataset.record);
         if(record.executionId) summary.textContent+=" · "+record.executionId.slice(0,8);
+        const row=el("div");row.className="history-row";
+        const actions=el("div");actions.className="history-actions";
+        const insert=iconButton("Insert record into composer",["M12 3v12","m7 10 5 5 5-5","M4 16v4h16v-4"]);
+        const remove=iconButton("Remove from history",["M3 6h18","M9 6V3h6v3","m5 6 1 15h12l1-15","M10 10v7","M14 10v7"]);
+        const done=!record.inline&&record.durationMs!==undefined&&record.status!=="running";
+        insert.disabled=!done;remove.disabled=!done;
+        insert.addEventListener("click",e=>{if(!e.isTrusted||!done||!records.includes(record))return;notice.textContent=MentorSidebar.insertResult?.(recordText(record))?"Inserted into composer":"Composer unavailable";});
+        remove.addEventListener("click",e=>{if(!e.isTrusted||!done)return;if(dismiss(record))render();});
+        // Keep controls outside summary so they never toggle expansion.
+        actions.append(insert,remove);row.append(actions,details);
         details.append(summary,el("small",new Date(record.started).toLocaleTimeString()),el("pre",record.code));
         if(record.sessionLost) details.append(el("p","Session lost; next execution starts fresh."));
         if(record.output !== undefined) details.append(el("pre",record.output));
@@ -71,7 +102,7 @@ const MentorSidebar = (() => {
           details.append(stop);
         }
         if(record.notice)details.append(el("small",record.notice));
-        group.append(details);
+        group.append(row);
       }
       list.append(group);
     }
@@ -101,6 +132,7 @@ const MentorSidebar = (() => {
       // An inline launch may not have received its execution ID yet.
       if(records.some(r=>r.inline&&!r.executionId&&key(r.target)===key(target)))return;
       for(const entry of executions){
+        if(dismissed.has(executionKey(target,entry.executionId)))continue;
         let record=records.find(r=>r.executionId===entry.executionId&&key(r.target)===key(target));
         if(!record){
           record={localId:++serial,recovered:true,target:{label:target.label,...identity(target)},code:"Command text unavailable after reconnect",page,started:entry.startedAt*1000,executionId:entry.executionId,status:entry.status};
@@ -112,6 +144,7 @@ const MentorSidebar = (() => {
         try {
           const reply=await request({type:"poll",...identity(target),executionId:entry.executionId});
           if(page!==location.href)return;
+          if(!records.includes(record))continue;
           record.notice="";
           if(reply.running)progress(record,reply);
           else finish(record,reply.result,Math.max(0,(entry.finishedAt||Date.now()/1000)*1000-record.started));
@@ -163,9 +196,25 @@ const MentorSidebar = (() => {
     if(host?.isConnected) return;
     host=el("div"); host.style.cssText="position:fixed;right:12px;top:64px;z-index:2147483646;";
     shadow=host.attachShadow({mode:"closed"});
-    const style=el("style",":host{font:14px system-ui;color-scheme:light dark}button{font:inherit;cursor:pointer;background:Canvas;color:CanvasText;border:1px solid GrayText;border-radius:8px;padding:8px}aside{position:fixed;right:0;top:0;bottom:0;width:min(420px,90vw);box-sizing:border-box;background:Canvas;color:CanvasText;border-left:1px solid GrayText;padding:16px;overflow:auto;box-shadow:0 0 20px #0003}aside[hidden]{display:none}header{display:flex;justify-content:space-between;align-items:center;padding-bottom:12px;border-bottom:1px solid color-mix(in srgb,CanvasText 15%,Canvas)}section{border:1px solid color-mix(in srgb,CanvasText 20%,Canvas);border-radius:12px;padding:14px;margin:14px 0;overflow-wrap:anywhere;background:color-mix(in srgb,CanvasText 4%,Canvas)}small{display:block;color:GrayText;margin:4px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px monospace;background:color-mix(in srgb,CanvasText 7%,Canvas);padding:8px}details{margin-top:10px;padding:10px;border-radius:8px;background:Canvas}summary{cursor:pointer}textarea{display:block;box-sizing:border-box;width:100%;min-height:96px;resize:vertical;margin:10px 0;padding:10px;border:1px solid GrayText;border-radius:8px;background:Canvas;color:CanvasText;font:13px monospace}button:disabled{opacity:.45;cursor:default}select{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:8px;border-radius:8px;border:1px solid GrayText;background:Canvas;color:CanvasText;font:inherit}");
+    const style=el("style",":host{font:14px system-ui;color-scheme:light dark}button{font:inherit;cursor:pointer;background:Canvas;color:CanvasText;border:1px solid GrayText;border-radius:8px;padding:8px}aside{position:fixed;right:0;top:0;bottom:0;width:var(--mentor-sidebar-width,min(420px,90vw));box-sizing:border-box;background:Canvas;color:CanvasText;border-left:1px solid GrayText;padding:16px;overflow:auto;box-shadow:0 0 20px #0003}aside[hidden]{display:none}.history-row{position:relative;margin-top:10px}.history-row details{margin-top:0}.history-row summary{padding-right:70px;min-height:26px}.history-actions{position:absolute;right:6px;top:5px;display:flex;gap:3px;z-index:1}.history-action{display:grid;place-items:center;width:28px;height:28px;padding:3px;border-color:transparent}.history-action:hover{background:color-mix(in srgb,CanvasText 10%,Canvas)}.resize-handle{position:fixed;top:0;bottom:0;right:calc(var(--mentor-sidebar-width,min(420px,90vw)) - 5px);width:10px;cursor:ew-resize;touch-action:none;z-index:2}.resize-handle:hover,.resize-handle:focus-visible{background:Highlight}.resize-handle[hidden]{display:none}header{display:flex;justify-content:space-between;align-items:center;padding-bottom:12px;border-bottom:1px solid color-mix(in srgb,CanvasText 15%,Canvas)}section{border:1px solid color-mix(in srgb,CanvasText 20%,Canvas);border-radius:12px;padding:14px;margin:14px 0;overflow-wrap:anywhere;background:color-mix(in srgb,CanvasText 4%,Canvas)}small{display:block;color:GrayText;margin:4px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px monospace;background:color-mix(in srgb,CanvasText 7%,Canvas);padding:8px}details{margin-top:10px;padding:10px;border-radius:8px;background:Canvas}summary{cursor:pointer}textarea{display:block;box-sizing:border-box;width:100%;min-height:96px;resize:vertical;margin:10px 0;padding:10px;border:1px solid GrayText;border-radius:8px;background:Canvas;color:CanvasText;font:13px monospace}button:disabled{opacity:.45;cursor:default}select{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:8px;border-radius:8px;border:1px solid GrayText;background:Canvas;color:CanvasText;font:inherit}");
     const toggle=el("button","Mentor"); toggle.setAttribute("aria-expanded","false");
     panel=el("aside"); panel.hidden=true; panel.setAttribute("aria-label","Mentor execution monitor");
+    const handle=el("div");handle.className="resize-handle";handle.hidden=true;handle.tabIndex=0;handle.setAttribute("role","separator");handle.setAttribute("aria-orientation","vertical");handle.setAttribute("aria-label","Resize Mentor sidebar");
+    let preferredWidth=420, dragging=null;
+    const bounds=()=>{const max=Math.max(1,Math.floor(window.innerWidth*.95));return [Math.min(280,max),max];};
+    function applyWidth(width,save=false){
+      const [min,max]=bounds();const actual=Math.min(max,Math.max(min,Math.round(width)));
+      host.style.setProperty("--mentor-sidebar-width",actual+"px");
+      handle.setAttribute("aria-valuemin",String(min));handle.setAttribute("aria-valuemax",String(max));handle.setAttribute("aria-valuenow",String(actual));
+      if(save){preferredWidth=actual;request({type:"setSidebarWidth",width:actual}).catch(()=>{});}
+    }
+    request({type:"getSidebarWidth"}).then(value=>{if(Number.isFinite(value)&&dragging===null){preferredWidth=value;applyWidth(value);}}).catch(()=>{});
+    applyWidth(preferredWidth);
+    window.addEventListener("resize",()=>applyWidth(preferredWidth));
+    handle.addEventListener("pointerdown",e=>{if(!e.isTrusted||e.button!==0)return;e.preventDefault();dragging=e.pointerId;handle.setPointerCapture(e.pointerId);});
+    handle.addEventListener("pointermove",e=>{if(e.pointerId!==dragging)return;applyWidth(window.innerWidth-e.clientX);});
+    const endDrag=e=>{if(e.pointerId!==dragging)return;dragging=null;applyWidth(Number(handle.getAttribute("aria-valuenow")),true);};
+    handle.addEventListener("pointerup",endDrag);handle.addEventListener("pointercancel",endDrag);handle.addEventListener("lostpointercapture",endDrag);
     const header=el("header"), close=el("button","Close");
     header.append(el("strong","Mentor · Sessions"),close);
     const session=el("section");
@@ -198,13 +247,13 @@ const MentorSidebar = (() => {
     consoleBox.append(editor,runButton,notice);
     runButton.addEventListener("click",e=>{if(e.isTrusted)runOwn(editor.value);});
     cwdButton.addEventListener("click",e=>{if(e.isTrusted)runOwn("pwd",true);});
-    for(const type of ["keydown","keypress","keyup","beforeinput","input","copy","cut","paste","compositionstart","compositionupdate","compositionend"])window.addEventListener(type,e=>{if(e.composedPath().includes(host)){e.stopImmediatePropagation();if(type==="keydown"&&!e.isComposing&&e.isTrusted&&(e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();runOwn(editor.value);}}},true);
+    for(const type of ["keydown","keypress","keyup","beforeinput","input","copy","cut","paste","compositionstart","compositionupdate","compositionend"])window.addEventListener(type,e=>{if(e.composedPath().includes(host)){e.stopImmediatePropagation();if(type==="keydown"&&e.isTrusted&&e.composedPath().includes(handle)&&["ArrowLeft","ArrowRight","Home","End"].includes(e.key)){e.preventDefault();const [min,max]=bounds();applyWidth(e.key==="Home"?min:e.key==="End"?max:Number(handle.getAttribute("aria-valuenow"))+(e.key==="ArrowLeft"?20:-20),true);return;}if(type==="keydown"&&!e.isComposing&&e.isTrusted&&(e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();runOwn(editor.value);}}},true);
     list=el("div");panel.append(header,session,consoleBox,el("strong","Execution history"),list);
-    function setOpen(open) {panel.hidden=!open;toggle.hidden=open;toggle.setAttribute("aria-expanded",String(open)); if(open) {render();refresh();timer=setInterval(refresh,2000);}else{clearInterval(timer);} }
+    function setOpen(open) {panel.hidden=!open;handle.hidden=!open;toggle.hidden=open;toggle.setAttribute("aria-expanded",String(open)); if(open) {render();refresh();timer=setInterval(refresh,2000);}else{clearInterval(timer);} }
     toggle.addEventListener("click",e=>{if(e.isTrusted)setOpen(true);});
     close.addEventListener("click",e=>{if(e.isTrusted){setOpen(false);toggle.focus();}});
 
-    shadow.append(style,toggle,panel);document.body.append(host);
+    shadow.append(style,toggle,panel,handle);document.body.append(host);
   }
   if(typeof document!=="undefined") {
     if(document.body) mount(); else document.addEventListener("DOMContentLoaded",mount,{once:true});
