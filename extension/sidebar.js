@@ -175,9 +175,9 @@ const MentorSidebar = (() => {
       while(reply.running){
         approval.progress(reply);
         progress(record,reply);
-        await new Promise(resolve=>setTimeout(resolve,1000));
+        if(!reply.websocketExecution)await new Promise(resolve=>setTimeout(resolve,1000));
         if(page!==location.href)throw Error("Conversation changed; execution continues on server");
-        reply=await request({type:"poll",...id,executionId:reply.executionId});
+        reply=await request({type:"poll",...id,executionId:reply.executionId,wait:true,previousOutput:reply.output||""});
       }
       if(reply.executionId)record.executionId=reply.executionId;
       finish(record,reply.result,Date.now()-record.started);
