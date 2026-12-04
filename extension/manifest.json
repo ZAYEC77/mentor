@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Mentor",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Run selected ChatGPT code blocks on trusted remote REPLs.",
   "permissions": [
     "storage"

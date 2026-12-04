@@ -8,13 +8,14 @@ const MentorExecution = (() => {
     return delimiter + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + delimiter;
   }
   function format({label, result, code, durationMs, modified, language}) {
-    const flags = [result.sessionCreated && "New session", result.sessionLost && "Session lost; next execution starts fresh", result.truncated && "Output truncated"].filter(Boolean);
-    return "\n\nMentor execution (" + label.replace(/[\r\n]/g, " ") + ", " + result.status + ")\n" +
-      "Duration (client): " + durationMs + " ms\n" +
-      (Number.isInteger(result.exitCode) ? "Exit code: " + result.exitCode + "\n" : "") +
-      (modified ? "Command edited before execution\n" : "") +
-      (flags.length ? flags.join("; ") + "\n" : "") +
-      (result.unconfirmed ? "\nExecution outcome unknown; do not retry automatically.\n\nRequested code:\n" : "\nExecuted code:\n") + fence(code, language) + (result.unconfirmed ? "\n\nRequest error:\n" : "\n\nOutput:\n") + fence(result.output, "text") + "\n";
+    const output = (result.unconfirmed ? "\nExecution outcome unknown; do not retry automatically.\n\nRequested code:\n" : "\nExecuted code:\n") 
+      + fence(code, language) 
+      + (result.unconfirmed ? "\n\nRequest error:\n" : "\n\nOutput:\n") 
+      + fence(result.output, "text") 
+      + "\n"
+      + (Number.isInteger(result.exitCode) ? "Exit code: " + result.exitCode + "\n" : "");
+    console.log(output);
+    return output;
   }
   let active = false;
   let intercept = null;
