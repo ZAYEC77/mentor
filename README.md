@@ -6,8 +6,8 @@ Manifest V3 extension for ChatGPT code blocks and user-selected remote execution
 
 1. Open chrome://extensions, enable Developer mode, then Load unpacked and choose the extension directory.
 2. Start a trusted compatible server. Open Mentor's popup, add its base URL, name and token, and grant its host permission.
-3. Select a discovered target. Reload ChatGPT. Click ▶ above a code block and review or edit the code in Mentor’s modal and explicitly approve the displayed destination. Ctrl/Cmd+Enter executes; Escape cancels.
-4. Execution records (actual approved code, combined output, status, exit code when available and client duration) appear below the block and are appended to the composer by default as Markdown with separate dynamically sized fences. The per-run checkbox overrides the default. Records below blocks are page-local and disappear on reload; no durable history is stored yet. Disable automatic insertion in the popup if desired. Mentor never sends the composer automatically.
+3. Select a discovered target. Reload ChatGPT. Click ▶ above a code block and review or edit the code in Mentor’s modal and explicitly approve the displayed destination. Ctrl/Cmd+Enter executes; Escape closes the dialog.
+4. Execution records (actual approved code, combined output, status, exit code when available and client duration) appear below the block and appear in the execution dialog. Choose Insert code and output for a Markdown execution record with dynamically sized fences, Insert output for plain output, or Close to dismiss without insertion. Records below blocks are page-local and disappear on reload; no durable history is stored yet. Mentor never sends the composer automatically.
 
 ## Reference server (Linux)
 
@@ -69,5 +69,5 @@ The server keeps at most 128 records and permits at most eight active asynchrono
 
 GitHub Actions runs the Python tests, JavaScript syntax and manifest checks, all Node regression tests, and a restricted Docker smoke test on pull requests and pushes to main. The background tests use mocked Chrome storage and HTTP, not a live server.
 
-Manual Chrome checks: dynamic code blocks, duplicate prevention, server selection, permission denial, expired token, timeout, existing composer text, navigation during execution, and disabled auto-insertion. Also verify the modal editor, Restore original, Escape, Ctrl/Cmd+Enter, per-run auto-insert, and reopening after navigation or DOM removal. ChatGPT DOM is not a stable public API; selectors and composer insertion require browser testing. Async output snapshots and cancellation are supported. SSE, durable storage and per-conversation target selection are not supported. Test reset, state retention, session isolation, and timeouts before deploying.
+Manual Chrome checks: dynamic code blocks, duplicate prevention, server selection, permission denial, expired token, timeout, existing composer text, navigation during execution, and explicit result insertion. Also verify the modal editor, Restore original, Escape, Ctrl/Cmd+Enter, both result insertion modes, and reopening after navigation or DOM removal. ChatGPT DOM is not a stable public API; selectors and composer insertion require browser testing. Async output snapshots and cancellation are supported. SSE, durable storage and per-conversation target selection are not supported. Test reset, state retention, session isolation, and timeouts before deploying.
 
