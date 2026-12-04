@@ -25,7 +25,7 @@ function updateOptions(){
  }
  $("session").value=selected;
  $("sessioninfo").textContent=selected?"Session ID: "+selected+(sessionMeta?" · "+sessionMeta.status+(sessionMeta.pid?" · PID "+sessionMeta.pid:"")+(sessionMeta.cwd?" · "+sessionMeta.cwd:""):""):"No session selected";
- $("run").disabled=busy||!selected||!!active||!verified;
+ $("run").disabled=busy||!selected||!!active||sessionMeta?.status==="running"||activeSessions.get(selected)?.status==="running"||!verified;
  $("stop").disabled=!active||!verified;
  $("new").disabled=busy;
  $("repl").disabled=busy;
@@ -80,7 +80,7 @@ function followEvents(){
    }
   }catch{closeLive();if(verified)status("Connected · "+transport());}
  };
- socket.onclose=socket.onerror=()=>{if(current()){closeLive();if(verified)status("Connected · "+transport());scheduleRefresh();}};
+ socket.onclose=socket.onerror=()=>{if(current()){closeLive();if(verified)status("Connected · "+transport());}};
 }
 const completedCache=new Map();
 let sessionMeta=null;
@@ -127,7 +127,7 @@ $("connect").onclick=async()=>{
   websocketSupported=repls.some(r=>r.session_events===true);
   $("timeout").value=repls.find(r=>r.id==="bash")?.default_timeout_seconds||300;
   const g=generation;status("Connected · "+transport());followEvents();await refresh();if(g===generation&&token){let ticks=0;timer=setInterval(()=>{if(!liveReady||++ticks%5===0)refresh();},2000);}
- }catch(e){token="";status(e.message);}finally{$("connect").disabled=false;}
+ }catch(e){closeLive();token="";status(e.message);}finally{$("connect").disabled=false;}
 };
 $("disconnect").onclick=()=>{generation++;revision++;verified=false;closeLive();websocketSupported=false;refreshPending=false;clearInterval(timer);timer=null;token="";selected="";active=null;busy=false;localSessions.clear();drafts.clear();historicalSessions.clear();activeSessions.clear();completedCache.clear();sessionMeta=null;$("transcript").replaceChildren();$("code").value="";$("console").hidden=true;$("login").hidden=false;status("Disconnected");};
 $("repl").onchange=()=>{revision++;verified=false;sessionMeta=null;selected="";active=null;render([]);updateOptions();refresh();};
@@ -135,10 +135,10 @@ $("session").onchange=()=>{revision++;verified=false;sessionMeta=null;selected=$
 $("new").onclick=()=>{revision++;verified=false;sessionMeta=null;const id=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");drafts.set(id,$("repl").value);addSession(id,$("repl").value);selected=id;active=null;render([]);updateOptions();refresh();};
 async function run(){
  const code=$("code").value, timeout=Number($("timeout").value), id=selected, repl=$("repl").value,g=generation;
- if(busy||active||!verified||!validId(id)||!code.trim()||code.length>65536||!Number.isInteger(timeout)||timeout<1||timeout>1800)return;
+ if(busy||active||sessionMeta?.status==="running"||activeSessions.get(id)?.status==="running"||!verified||!validId(id)||!code.trim()||code.length>65536||!Number.isInteger(timeout)||timeout<1||timeout>1800)return;
  if(!confirm("Execute this command in "+repl+" session "+id.slice(0,12)+"?"))return;
  revision++;busy=true;verified=false;updateOptions();
- try{const job=await api("executions",{repl_id:repl,session_id:id,code,timeout_seconds:timeout});if(g!==generation)return;active=job.execution_id;followEvents();$("code").value="";status("Execution started");}
+ try{const job=await api("executions",{repl_id:repl,session_id:id,code,timeout_seconds:timeout});if(g!==generation)return;active=job.execution_id;followEvents();$("code").value="";status("Execution started · "+transport());}
  catch(e){if(g===generation)status(e.message+" · outcome unknown; do not retry automatically");}
  finally{if(g===generation){revision++;busy=false;updateOptions();refresh();}}
 }
