@@ -69,7 +69,7 @@
           if(!eligible(block)||!liveCode)throw Error("Code block unavailable");
           const source=block.closest('[data-chatgpt-copy-code]')?.getAttribute('data-chatgpt-copy-code') ?? liveCode.textContent;
           if(!source.trim())throw Error("Empty code block");
-          const approval=await MentorExecution.open({target,source,isCurrent:()=>location.href===page&&eligible(block)&&bar.isConnected});
+          const approval=await MentorExecution.open({target,source,isCurrent:()=>location.href===page&&eligible(block)&&bar.isConnected,onInsert:insert});
           if(!approval)return;
           if(location.href!==page||!eligible(block))throw Error("Conversation changed");
           status.textContent="Running…";
@@ -82,11 +82,13 @@
             const live=document.createElement("pre");
             const stop=document.createElement("button");stop.type="button";stop.textContent="Stop";
             if(reply.running){
+              approval.setStop(()=>request({type:"cancel",...identity,executionId:reply.executionId}));
               results.append(stop,live);
               stop.addEventListener("click",async e=>{if(!e.isTrusted||stop.disabled||location.href!==page)return;stop.disabled=true;try{await request({type:"cancel",...identity,executionId:reply.executionId});stop.textContent="Stopping…";}catch(error){stop.disabled=false;stop.textContent="Retry stop";status.textContent=error.message;}});
             }
             try{while(reply.running){
               live.textContent=reply.output||"";
+              approval.progress(reply);
               if(activity) MentorSidebar.progress(activity,reply);
               status.textContent="Running · "+reply.executionId.slice(0,8);
               await new Promise(resolve=>setTimeout(resolve,1000));
@@ -107,7 +109,7 @@
           const add=document.createElement("button");add.type="button";add.textContent="Insert result";
           add.addEventListener("click",e=>{if(e.isTrusted&&location.href===page&&eligible(block))status.textContent=insert(text)?"Inserted":"Composer unavailable";});
           output.append(add);results.append(output);
-          if(approval.autoInsert&&location.href===page&&bar.isConnected&&eligible(block))status.textContent=insert(text)?"Inserted":"Use Insert result";
+          approval.complete({result,text,durationMs});
         }catch(e){status.textContent=String(e.message||e);}finally{run.disabled=false;}
       });
     }

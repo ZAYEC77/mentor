@@ -31,7 +31,6 @@ function render(){
   $("target").value=selected?JSON.stringify(selected):"";
 }
 $("target").onchange=async()=>{selected=$("target").value?JSON.parse($("target").value):null;await save();};
-$("auto").onchange=()=>chrome.storage.local.set({autoInsert:$("auto").checked});
 $("persistent").onchange=()=>chrome.storage.local.set({sessionMode:$("persistent").checked});
 $("form").onsubmit=async e=>{
   e.preventDefault();const button=e.target.querySelector("button");button.disabled=true;
@@ -45,5 +44,5 @@ $("form").onsubmit=async e=>{
     const s={id:crypto.randomUUID(),name:$("name").value,url:base,token,repls};servers.push(s);selected={serverId:s.id,replId:s.repls[0].id};await save();e.target.reset();$("status").textContent="Server added";
   }catch(e){$("status").textContent=e.message;}finally{button.disabled=false;}
 };
-(async()=>{await chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});const data=await chrome.storage.local.get(["servers","selected","autoInsert","sessionMode","sessionSalt"]);if(!data.sessionSalt)await chrome.storage.local.set({sessionSalt:crypto.randomUUID()});$("persistent").checked=data.sessionMode!==false;servers=data.servers||[];selected=data.selected||null;$("auto").checked=data.autoInsert!==false;render();})().catch(e=>$("status").textContent=e.message);
+(async()=>{await chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});const data=await chrome.storage.local.get(["servers","selected","sessionMode","sessionSalt"]);if(!data.sessionSalt)await chrome.storage.local.set({sessionSalt:crypto.randomUUID()});$("persistent").checked=data.sessionMode!==false;servers=data.servers||[];selected=data.selected||null;render();})().catch(e=>$("status").textContent=e.message);
 

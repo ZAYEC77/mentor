@@ -127,18 +127,20 @@ const MentorSidebar = (() => {
     if(busy||!source.trim())return;
     busy=true;render();
     const page=location.href;
-    let record;
+    let record, approval, target;
     try{
-      const target=await request({type:"target"});
+      target=await request({type:"target"});
       if(page!==location.href)throw Error("Conversation changed");
       if(checkCwd&&!target.persistent)throw Error("Persistent session required");
       if(checkCwd)source=target.replId==="python"?"import os; print(os.getcwd())":"pwd -P";
-      const approval=await MentorExecution.open({target:{...target,autoInsert:false},source,isCurrent:()=>location.href===page});
+      approval=await MentorExecution.open({target,source,isCurrent:()=>location.href===page,onInsert:text=>MentorSidebar.insertResult?.(text)===true});
       if(!approval||page!==location.href)return;
       record=begin({target,code:approval.code,page});
       const id=identity(target);
       let reply=await request({type:"execute",...id,code:approval.code,...(approval.timeoutSeconds!==undefined?{timeoutSeconds:approval.timeoutSeconds}:{})});
+      if(reply.running)approval.setStop(()=>request({type:"cancel",...id,executionId:reply.executionId}));
       while(reply.running){
+        approval.progress(reply);
         progress(record,reply);
         await new Promise(resolve=>setTimeout(resolve,1000));
         if(page!==location.href)throw Error("Conversation changed; execution continues on server");
@@ -148,9 +150,12 @@ const MentorSidebar = (() => {
       finish(record,reply.result,Date.now()-record.started);
       if(checkCwd&&approval.code===source&&reply.result.status==="ok")cwdBySession.set(key(target),reply.result.output.trim());
       notice.textContent=reply.result.status;
-      if(approval.autoInsert&&page===location.href&&typeof MentorSidebar.insertResult==="function")MentorSidebar.insertResult(MentorExecution.format({label:target.label,result:reply.result,code:approval.code,durationMs:Date.now()-record.started,modified:approval.code!==source,language:target.replId}));
+      approval.complete({result:reply.result,durationMs:Date.now()-record.started,text:MentorExecution.format({result:reply.result,code:approval.code,modified:approval.code!==source,language:target.replId})});
     }catch(err){
-      if(record)finish(record,{unconfirmed:true,output:String(err.message||err)},Date.now()-record.started);
+      const result={status:"request failed",unconfirmed:true,output:String(err.message||err)};
+      const durationMs=record?Date.now()-record.started:0;
+      if(record)finish(record,result,durationMs);
+      if(approval)approval.complete({result,durationMs,text:MentorExecution.format({result,code:approval.code,modified:approval.code!==source,language:target?.replId})});
       notice.textContent=String(err.message||err);
     }finally{busy=false;render();}
   }

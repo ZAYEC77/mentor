@@ -1,7 +1,7 @@
 const ready = chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
 async function handle(m, sender) {
   await ready;
-  const {servers=[], selected=null, autoInsert=true, sessionMode=true, sessionEpoch=0, sessionSalt=""} = await chrome.storage.local.get(["servers","selected","autoInsert","sessionMode","sessionEpoch","sessionSalt"]);
+  const {servers=[], selected=null, sessionMode=true, sessionEpoch=0, sessionSalt=""} = await chrome.storage.local.get(["servers","selected","sessionMode","sessionEpoch","sessionSalt"]);
   if(m.type==="targets")return {selected,targets:servers.flatMap(s=>s.repls.map(r=>({serverId:s.id,replId:r.id,label:s.name+" / "+r.name})))};
   if(m.type==="selectTarget"){
     if(!servers.some(s=>s.id===m.serverId&&s.repls.some(r=>r.id===m.replId)))throw Error("Unknown target");
@@ -18,7 +18,7 @@ async function handle(m, sender) {
   const sessionId = persistent ? Array.from(new Uint8Array(bytes), b=>b.toString(16).padStart(2,"0")).join("") : null;
   const configBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([server.url,server.name,repl.name,persistent,repl.async_execution===true,repl.web_terminal===true,repl.default_timeout_seconds,repl.max_timeout_seconds])));
   const targetVersion = Array.from(new Uint8Array(configBytes), b=>b.toString(16).padStart(2,"0")).join("");
-  const target = {defaultTimeout:repl.default_timeout_seconds??null,maxTimeout:repl.max_timeout_seconds??null,asyncExecution:repl.async_execution===true,webTerminal:repl.web_terminal===true,targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name, autoInsert};
+  const target = {defaultTimeout:repl.default_timeout_seconds??null,maxTimeout:repl.max_timeout_seconds??null,asyncExecution:repl.async_execution===true,webTerminal:repl.web_terminal===true,targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name};
   if (m.type === "target") return target;
   if (!["execute","reset","poll","cancel","list","metadata","openTerminal"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId || m.targetVersion !== targetVersion) throw Error("Target changed; try again.");
   if (m.type === "reset" && !persistent) throw Error("No persistent session");

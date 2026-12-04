@@ -26,3 +26,14 @@ test("transport errors do not claim execution", () => {
   assert.match(text,/Request error:/);
   assert.doesNotMatch(text,/Executed code:/);
 });
+
+test("ordinary result stays compact and is never logged", () => {
+  const original = console.log;
+  let logged = false;
+  console.log = () => { logged = true; };
+  try {
+    const text = format({result:{status:"ok",output:"hello",exitCode:0},code:"echo hello",language:"bash"});
+    assert.equal(text, "\n\nExecuted code:\n" + fence("echo hello","bash") + "\n\nOutput:\n" + fence("hello","text") + "\nExit code: 0\n");
+    assert.equal(logged,false);
+  } finally { console.log = original; }
+});
