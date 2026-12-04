@@ -16,10 +16,11 @@ function updateOptions(){
  const repl=$("repl").value;
  const ids=[...localSessions].filter(([,r])=>r===repl).map(([id])=>id);
  if(!ids.includes(selected))selected=ids[0]||"";
- const signature=ids.join(",");
+ const labelFor=id=>id.slice(0,16)+"… · "+(activeSessions.get(id)?.status??(drafts.has(id)?"new":"history"));
+ const signature=JSON.stringify(ids.map(id=>[id,labelFor(id)]));
  if($("session").dataset.signature!==signature){
   $("session").replaceChildren(new Option("Select or create a session",""));
-  for(const id of ids)$("session").add(new Option(id.slice(0,16)+"…",id));
+  for(const id of ids)$("session").add(new Option(labelFor(id),id));
   $("session").dataset.signature=signature;
  }
  $("session").value=selected;
@@ -43,17 +44,43 @@ function render(jobs){
  node.replaceChildren(fragment);node.scrollTop=pinned?node.scrollHeight:scroll;
 }
 let refreshing=false, refreshPending=false, revision=0, verified=false;
-let liveSocket=null, liveExecution=null, websocketSupported=false;
-function closeLive(){const socket=liveSocket;liveSocket=null;liveExecution=null;if(socket){socket.onopen=socket.onmessage=socket.onclose=socket.onerror=null;try{socket.close();}catch{}}}
-function followExecution(id){
- if(!websocketSupported||!validId(id)){closeLive();return;}
- if(liveSocket&&liveExecution===id)return;
- closeLive();const g=generation,url=new URL("ws/v1",location.href);url.protocol=location.protocol==="https:"?"wss:":"ws:";
+let liveSocket=null, liveReady=false, websocketSupported=false, eventTimer=null;
+const drafts=new Map(), historicalSessions=new Map(), activeSessions=new Map();
+function transport(){return liveReady?"WebSocket + HTTP":"HTTP polling";}
+function closeLive(){
+ const socket=liveSocket;liveSocket=null;liveReady=false;
+ clearTimeout(eventTimer);eventTimer=null;
+ if(socket){socket.onopen=socket.onmessage=socket.onclose=socket.onerror=null;try{socket.close();}catch{}}
+}
+function scheduleRefresh(){
+ if(eventTimer!==null)return;
+ eventTimer=setTimeout(()=>{eventTimer=null;refresh();},100);
+}
+function followEvents(){
+ if(!websocketSupported||!token||liveSocket)return;
+ const g=generation,url=new URL("ws/v1",location.href);url.protocol=location.protocol==="https:"?"wss:":"ws:";
  let socket;try{socket=new WebSocket(url.href);}catch{return;}
- liveSocket=socket;liveExecution=id;
- socket.onopen=()=>{if(g===generation&&socket===liveSocket)socket.send(JSON.stringify({token,execution_id:id}));};
- socket.onmessage=event=>{if(g!==generation||socket!==liveSocket)return;try{const message=JSON.parse(event.data);if(message.type!=="execution.snapshot"||message.execution?.execution_id!==id)return;refresh();}catch{closeLive();}};
- socket.onclose=socket.onerror=()=>{if(socket===liveSocket)closeLive();};
+ liveSocket=socket;
+ const current=()=>g===generation&&socket===liveSocket;
+ const send=message=>socket.send(JSON.stringify(message));
+ socket.onopen=()=>{if(current())try{send({token});}catch{closeLive();}};
+ socket.onmessage=event=>{
+  if(!current())return;
+  try{
+   if(typeof event.data!=="string"||event.data.length>16384)throw Error("Invalid event");
+   const message=JSON.parse(event.data);
+   if(message.type==="ready"){send({type:"subscribe_events"});return;}
+   if(message.type==="heartbeat"){send({type:"ping"});return;}
+   if(message.type==="pong")return;
+   if(message.type==="state.invalidated"){liveReady=true;scheduleRefresh();return;}
+   if(["session.created","session.updated","session.closed","execution.started","execution.output","execution.completed"].includes(message.type)){
+    // Global lifecycle changes can affect the session selector. Output changes
+    // only require a refresh for the selected session.
+    if(message.type!=="execution.output"||message.session_id===selected)scheduleRefresh();
+   }
+  }catch{closeLive();if(verified)status("Connected · "+transport());}
+ };
+ socket.onclose=socket.onerror=()=>{if(current()){closeLive();if(verified)status("Connected · "+transport());scheduleRefresh();}};
 }
 const completedCache=new Map();
 let sessionMeta=null;
@@ -62,17 +89,23 @@ async function refresh(){
  if(refreshing){refreshPending=true;return;}
  refreshing=true;const g=generation, rev=revision;
  try{
-  const {executions}=await api("executions");
+  const [{executions},{sessions}]=await Promise.all([api("executions"),api("sessions")]);
+  if(!Array.isArray(executions)||!Array.isArray(sessions))throw Error("Invalid server snapshot");
   if(g!==generation||rev!==revision)return;
-  for(const j of executions)addSession(j.session_id,j.repl_id);
-  if(preferred&&!localSessions.has(preferred)&&["bash","python"].includes(preferredRepl))addSession(preferred,preferredRepl);
+  activeSessions.clear();historicalSessions.clear();
+  for(const j of executions)if(validId(j.session_id)&&["bash","python"].includes(j.repl_id))historicalSessions.set(j.session_id,j.repl_id);
+  for(const entry of sessions)if(validId(entry.session_id)&&["bash","python"].includes(entry.repl_id)&&["idle","running"].includes(entry.status)){activeSessions.set(entry.session_id,entry);drafts.delete(entry.session_id);}
+  localSessions=new Map(drafts);
+  for(const [id,repl] of historicalSessions)localSessions.set(id,repl);
+  for(const [id,entry] of activeSessions)localSessions.set(id,entry.repl_id);
+  if(preferred&&!localSessions.has(preferred)&&["bash","python"].includes(preferredRepl)){drafts.set(preferred,preferredRepl);addSession(preferred,preferredRepl);}
   if(preferred&&localSessions.has(preferred)){$("repl").value=localSessions.get(preferred);selected=preferred;preferred=null;}
   updateOptions();
   const id=selected;
   const repl=$("repl").value;
   const jobs=executions.filter(j=>j.session_id===id&&j.repl_id===repl).sort((a,b)=>a.started_at-b.started_at);
   if(!busy)active=jobs.find(j=>j.status==="running")?.execution_id||null;
-  followExecution(active);
+  followEvents();
   // Load bounded snapshots for the most recent commands, including active output.
   const [snapshots,meta]=await Promise.all([Promise.all(jobs.slice(-20).map(async j=>{
     if(j.status!=="running"&&completedCache.has(j.execution_id))return completedCache.get(j.execution_id);
@@ -82,7 +115,7 @@ async function refresh(){
     }catch{return j;}
   })),id?api("sessions/"+id).catch(()=>null):null]);
   if(g!==generation||rev!==revision||id!==selected||repl!==$("repl").value)return;
-  sessionMeta=meta;render(snapshots);verified=true;status("Connected");updateOptions();
+  sessionMeta=meta;render(snapshots);verified=true;status("Connected · "+transport());updateOptions();
  }catch(e){if(g===generation){verified=false;status(e.message+" · reconnecting");updateOptions();}}
  finally{refreshing=false;if(refreshPending){refreshPending=false;queueMicrotask(refresh);}}
 }
@@ -91,21 +124,21 @@ $("connect").onclick=async()=>{
  $("connect").disabled=true;token=candidate;
  try{const {repls}=await api("repls");if(!Array.isArray(repls))throw Error("Invalid server response");
   $("token").value="";$("login").hidden=true;$("console").hidden=false;
-  websocketSupported=repls.some(r=>r.websocket_execution===true);
+  websocketSupported=repls.some(r=>r.session_events===true);
   $("timeout").value=repls.find(r=>r.id==="bash")?.default_timeout_seconds||300;
-  const g=generation;status("Connected");await refresh();if(g===generation&&token)timer=setInterval(refresh,1500);
+  const g=generation;status("Connected · "+transport());followEvents();await refresh();if(g===generation&&token){let ticks=0;timer=setInterval(()=>{if(!liveReady||++ticks%5===0)refresh();},2000);}
  }catch(e){token="";status(e.message);}finally{$("connect").disabled=false;}
 };
-$("disconnect").onclick=()=>{generation++;revision++;verified=false;closeLive();websocketSupported=false;refreshPending=false;clearInterval(timer);timer=null;token="";selected="";active=null;busy=false;localSessions.clear();completedCache.clear();sessionMeta=null;$("transcript").replaceChildren();$("code").value="";$("console").hidden=true;$("login").hidden=false;status("Disconnected");};
-$("repl").onchange=()=>{revision++;verified=false;closeLive();sessionMeta=null;selected="";active=null;render([]);updateOptions();refresh();};
-$("session").onchange=()=>{revision++;verified=false;closeLive();sessionMeta=null;selected=$("session").value;active=null;render([]);updateOptions();refresh();};
-$("new").onclick=()=>{revision++;verified=false;closeLive();sessionMeta=null;const id=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");addSession(id,$("repl").value);selected=id;active=null;render([]);updateOptions();refresh();};
+$("disconnect").onclick=()=>{generation++;revision++;verified=false;closeLive();websocketSupported=false;refreshPending=false;clearInterval(timer);timer=null;token="";selected="";active=null;busy=false;localSessions.clear();drafts.clear();historicalSessions.clear();activeSessions.clear();completedCache.clear();sessionMeta=null;$("transcript").replaceChildren();$("code").value="";$("console").hidden=true;$("login").hidden=false;status("Disconnected");};
+$("repl").onchange=()=>{revision++;verified=false;sessionMeta=null;selected="";active=null;render([]);updateOptions();refresh();};
+$("session").onchange=()=>{revision++;verified=false;sessionMeta=null;selected=$("session").value;active=null;render([]);updateOptions();refresh();};
+$("new").onclick=()=>{revision++;verified=false;sessionMeta=null;const id=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");drafts.set(id,$("repl").value);addSession(id,$("repl").value);selected=id;active=null;render([]);updateOptions();refresh();};
 async function run(){
  const code=$("code").value, timeout=Number($("timeout").value), id=selected, repl=$("repl").value,g=generation;
  if(busy||active||!verified||!validId(id)||!code.trim()||code.length>65536||!Number.isInteger(timeout)||timeout<1||timeout>1800)return;
  if(!confirm("Execute this command in "+repl+" session "+id.slice(0,12)+"?"))return;
  revision++;busy=true;verified=false;updateOptions();
- try{const job=await api("executions",{repl_id:repl,session_id:id,code,timeout_seconds:timeout});if(g!==generation)return;active=job.execution_id;followExecution(active);$("code").value="";status("Execution started");}
+ try{const job=await api("executions",{repl_id:repl,session_id:id,code,timeout_seconds:timeout});if(g!==generation)return;active=job.execution_id;followEvents();$("code").value="";status("Execution started");}
  catch(e){if(g===generation)status(e.message+" · outcome unknown; do not retry automatically");}
  finally{if(g===generation){revision++;busy=false;updateOptions();refresh();}}
 }
