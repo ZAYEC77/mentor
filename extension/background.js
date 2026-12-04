@@ -1,7 +1,7 @@
 // One multiplexed connection per configured server. Only read-only subscriptions
 // are replayed; execution submission remains an explicit HTTP POST.
 const liveConnections=new Map();
-function waitForSnapshot(server, executionId, previousOutput) {
+function connectionFor(server) {
   const key=server.id;
   let connection=liveConnections.get(key);
   if(connection&&(connection.url!==server.url||connection.token!==server.token)){
@@ -11,7 +11,7 @@ function waitForSnapshot(server, executionId, previousOutput) {
     const url=new URL(server.url.replace(/\/$/,"")+"/ws/v1");
     url.protocol=url.protocol==="https:"?"wss:":"ws:";
     const socket=new WebSocket(url.href);
-    const entries=new Map();
+    const entries=new Map(), listeners=new Set();
     let ready=false,closed=false,idleTimer;
     const send=message=>socket.send(JSON.stringify(message));
     const close=error=>{
@@ -19,16 +19,20 @@ function waitForSnapshot(server, executionId, previousOutput) {
       if(liveConnections.get(key)===connection)liveConnections.delete(key);
       socket.onopen=socket.onmessage=socket.onerror=socket.onclose=null;
       for(const entry of entries.values())for(const waiter of entry.waiters){clearTimeout(waiter.timer);waiter.reject(error);}
-      entries.clear();try{socket.close();}catch{}
+      entries.clear();for(const listener of listeners)listener(null);listeners.clear();try{socket.close();}catch{}
     };
-    const idle=()=>{clearTimeout(idleTimer);if(!entries.size)idleTimer=setTimeout(()=>close(Error("Idle connection")),30000);};
+    const idle=()=>{clearTimeout(idleTimer);if(!entries.size&&!listeners.size)idleTimer=setTimeout(()=>close(Error("Idle connection")),30000);};
     const remove=(id,entry)=>{
       if(entry.waiters.size)return;
       entries.delete(id);
       if(ready&&!entry.terminal){try{send({type:"unsubscribe",execution_id:id});}catch(e){close(e);}}
       idle();
     };
-    connection={url:server.url,token:server.token,close,wait(id,previous){
+    connection={url:server.url,token:server.token,close,listen(listener){
+      clearTimeout(idleTimer);const first=!listeners.size;listeners.add(listener);
+      if(ready&&first){try{send({type:"subscribe_events"});}catch(e){close(e);}}
+      return ()=>{listeners.delete(listener);if(ready&&!closed&&!listeners.size){try{send({type:"unsubscribe_events"});}catch(e){close(e);}}idle();};
+    },wait(id,previous){
       if(closed)return Promise.reject(Error("WebSocket closed"));
       clearTimeout(idleTimer);
       let entry=entries.get(id);
@@ -48,10 +52,11 @@ function waitForSnapshot(server, executionId, previousOutput) {
       try{
         if(typeof event.data!=="string"||event.data.length>1048576)throw Error("Invalid WebSocket response");
         const message=JSON.parse(event.data);
-        if(message.type==="ready"&&!ready){ready=true;for(const id of entries.keys())send({type:"subscribe",execution_id:id});return;}
+        if(message.type==="ready"&&!ready){ready=true;for(const id of entries.keys())send({type:"subscribe",execution_id:id});if(listeners.size)send({type:"subscribe_events"});return;}
         if(!ready)throw Error("WebSocket not authenticated");
         if(message.type==="heartbeat"){send({type:"ping"});return;}
         if(message.type==="pong")return;
+        if(["state.invalidated","session.created","session.updated","session.closed","execution.started","execution.output","execution.completed"].includes(message.type)){for(const listener of listeners)listener(message);return;}
         const snapshot=message.execution,id=message.type==="error"?message.execution_id:snapshot?.execution_id;
         const entry=entries.get(id);if(!entry)return;
         if(message.type==="error"){for(const waiter of entry.waiters){clearTimeout(waiter.timer);waiter.reject(Error("Subscription unavailable"));}entry.waiters.clear();entry.terminal=true;remove(id,entry);return;}
@@ -64,7 +69,10 @@ function waitForSnapshot(server, executionId, previousOutput) {
       }catch(e){close(e);}
     };
   }
-  return connection.wait(executionId,previousOutput);
+  return connection;
+}
+function waitForSnapshot(server, executionId, previousOutput) {
+  return connectionFor(server).wait(executionId,previousOutput);
 }
 const ready = chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
 async function handle(m, sender) {
@@ -86,9 +94,9 @@ async function handle(m, sender) {
   if (persistent && !sessionSalt) throw Error("Open Mentor popup to initialize sessions.");
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([sessionSalt,server.id,repl.id,scope,sessionEpoch])));
   const sessionId = persistent ? Array.from(new Uint8Array(bytes), b=>b.toString(16).padStart(2,"0")).join("") : null;
-  const configBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([server.url,server.name,repl.name,persistent,repl.async_execution===true,repl.web_terminal===true,repl.websocket_execution===true,repl.default_timeout_seconds,repl.max_timeout_seconds])));
+  const configBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([server.url,server.name,repl.name,persistent,repl.async_execution===true,repl.web_terminal===true,repl.websocket_execution===true,repl.session_events===true,repl.default_timeout_seconds,repl.max_timeout_seconds])));
   const targetVersion = Array.from(new Uint8Array(configBytes), b=>b.toString(16).padStart(2,"0")).join("");
-  const target = {defaultTimeout:repl.default_timeout_seconds??null,maxTimeout:repl.max_timeout_seconds??null,asyncExecution:repl.async_execution===true,webTerminal:repl.web_terminal===true,websocketExecution:repl.websocket_execution===true,targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name};
+  const target = {defaultTimeout:repl.default_timeout_seconds??null,maxTimeout:repl.max_timeout_seconds??null,asyncExecution:repl.async_execution===true,webTerminal:repl.web_terminal===true,websocketExecution:repl.websocket_execution===true,sessionEvents:repl.session_events===true,targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name};
   if (m.type === "target") return target;
   if (!["execute","reset","poll","cancel","list","metadata","openTerminal"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId || m.targetVersion !== targetVersion) throw Error("Target changed; try again.");
   if (m.type === "reset" && !persistent) throw Error("No persistent session");
@@ -142,3 +150,33 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
   handle(m,sender).then(value=>reply({value}),e=>reply({error:String(e.message||e)})); return true;
 });
 
+
+// A port is scoped to a trusted top-level ChatGPT tab. Events are filtered
+// to its current conversation target before crossing the content-script boundary.
+chrome.runtime.onConnect?.addListener(port=>{
+  const sender=port.sender;
+  if(port.name!=="mentor-events"||sender?.id!==chrome.runtime.id||!sender.tab||sender.frameId!==0||!sender.url?.startsWith("https://chatgpt.com/"))return;
+  let stop, disconnected=false, generation=0;
+  const cleanup=()=>{if(stop){stop();stop=null;}};
+  port.onDisconnect.addListener(()=>{disconnected=true;generation++;cleanup();});
+  const post=value=>{if(!disconnected){try{port.postMessage(value);}catch{disconnected=true;cleanup();}}};
+  port.onMessage.addListener(async message=>{
+    const g=++generation;cleanup();
+    try{
+      if(message?.type!=="subscribe")return;
+      const target=await handle({type:"target"},sender);
+      if(disconnected||g!==generation)return;
+      if(!target.sessionEvents||!target.persistent||message.sessionId!==target.sessionId||message.targetVersion!==target.targetVersion)throw Error("Event target unavailable");
+      const {servers=[]}=await chrome.storage.local.get(["servers"]);
+      const server=servers.find(s=>s.id===target.serverId);
+      if(disconnected||g!==generation)return;
+      if(!server||server.url!==target.url)throw Error("Server changed");
+      const unsubscribe=connectionFor(server).listen(event=>{
+        if(disconnected||g!==generation)return;
+        if(!event){post({type:"unavailable"});return;}
+        if(event.type==="state.invalidated"||event.session_id===target.sessionId)post({type:"changed"});
+      });
+      if(disconnected||g!==generation)unsubscribe();else stop=unsubscribe;
+    }catch{if(g===generation)post({type:"unavailable"});}
+  });
+});

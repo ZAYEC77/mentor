@@ -1,5 +1,6 @@
 mod setup;
 mod websocket;
+mod events;
 mod diagnostics;
 use diagnostics::{Trace, millis};
 use axum::{body::Bytes,extract::{State,DefaultBodyLimit,Path},http::{HeaderMap,StatusCode},response::{Response,IntoResponse},routing::{get,post},Json,Router};
@@ -43,7 +44,7 @@ impl Default for Config{fn default()->Self{Self{bind:"127.0.0.1:8090".into(),wor
 fn random_hex()->String{let mut b=[0u8;32];OsRng.fill_bytes(&mut b);b.iter().map(|b|format!("{b:02x}")).collect()}
 // Quote source as one shell word, preserving every newline and metacharacter.
 fn shell_quote(code:&str)->String{format!("'{}'",code.replace('\'',"'\\''"))}
-type Control=Arc<(AtomicBool,std::sync::Mutex<(String,bool)>,tokio::sync::watch::Sender<u64>)>;
+type Control=Arc<(AtomicBool,std::sync::Mutex<(String,bool)>,tokio::sync::watch::Sender<u64>,Option<events::ExecutionEvents>)>;
 struct Session{child:Child,pid:i32,input:ChildStdin,output:ChildStdout,target:String,last:Instant}
 impl Drop for Session{fn drop(&mut self){unsafe{libc::kill(-self.pid,libc::SIGKILL);}let _=self.child.start_kill();}}
 impl Session{
@@ -83,7 +84,7 @@ impl Session{
     }
     let p=prefix.as_bytes();let n=pending.windows(p.len()).position(|w|w==p).unwrap_or_else(||pending.len()-(1..p.len().min(pending.len()+1)).rev().find(|&n|pending.ends_with(&p[..n])).unwrap_or(0));
     if n>0{append(&mut captured,&pending[..n],&mut truncated);pending.drain(..n);}
-    if let Some(c)=&control{let mut current=c.1.lock().unwrap();let next=(String::from_utf8_lossy(&captured).into_owned(),truncated);if *current!=next{*current=next;c.2.send_modify(|revision|*revision+=1);}}
+    if let Some(c)=&control{let mut current=c.1.lock().unwrap();let next=(String::from_utf8_lossy(&captured).into_owned(),truncated);if *current!=next{*current=next;c.2.send_modify(|revision|*revision+=1);if let Some(e)=&c.3{e.emit("execution.output");}}}
    }};
    let write=async{let start=Instant::now();let result=input.write_all(command.as_bytes()).await;write_ms=Some(millis(start.elapsed()));trace.debug("stdin_write",format_args!("duration_ms={:.3} ok={}",write_ms.unwrap(),result.is_ok()));result};
    let (_,status)=tokio::try_join!(write,read)?;Ok::<i32,io::Error>(status)
@@ -98,13 +99,13 @@ impl Session{
 }
 fn append(out:&mut Vec<u8>,data:&[u8],truncated:&mut bool){let n=(LIMIT-out.len()).min(data.len());out.extend_from_slice(&data[..n]);*truncated|=n<data.len();}
 type Slot=Arc<Mutex<Option<Session>>>;
-struct App{config:Config,token:String,sessions:Mutex<HashMap<String,Slot>>,stateless:Semaphore,jobs:Mutex<HashMap<String,Value>>,controls:Mutex<HashMap<String,Control>>,ws_slots:Arc<Semaphore>}
+struct App{config:Config,token:String,sessions:Mutex<HashMap<String,Slot>>,stateless:Semaphore,jobs:Mutex<HashMap<String,Value>>,controls:Mutex<HashMap<String,Control>>,ws_slots:Arc<Semaphore>,events:events::EventBus}
 fn error(status:StatusCode,msg:&str)->Response{(status,Json(json!({"error":msg}))).into_response()}
 fn authorized(a:&App,h:&HeaderMap)->bool{h.get("authorization").and_then(|v|v.to_str().ok()).and_then(|s|s.strip_prefix("Bearer ")).map(|s|bool::from(s.as_bytes().ct_eq(a.token.as_bytes()))).unwrap_or(false)}
 fn valid_id(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 async fn repls(State(a):State<Arc<App>>,h:HeaderMap)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
- Json(json!({"repls":[{"id":"bash","name":"Bash","persistent":true,"async_execution":true,"web_terminal":true,"websocket_execution":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800},{"id":"python","name":"Python","persistent":true,"async_execution":true,"web_terminal":true,"websocket_execution":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800}]})).into_response()
+ Json(json!({"repls":[{"id":"bash","name":"Bash","persistent":true,"async_execution":true,"web_terminal":true,"websocket_execution":true,"session_events":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800},{"id":"python","name":"Python","persistent":true,"async_execution":true,"web_terminal":true,"websocket_execution":true,"session_events":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800}]})).into_response()
 }
 #[derive(Deserialize)]
 struct Request{repl_id:String,code:String,session_id:Option<String>,timeout_seconds:Option<u64>}
@@ -133,10 +134,11 @@ async fn execute_controlled(a:Arc<App>,h:HeaderMap,body:Bytes,control:Option<Con
  if created{trace.debug("session_spawned",format_args!("duration_ms={:.3}",millis(spawn_start.elapsed())));}
  drop(map);
  if guard.as_ref().unwrap().target!=r.repl_id{return error(StatusCode::BAD_REQUEST,"Session target mismatch");}
+ a.events.emit(if created{"session.created"}else{"session.updated"},Some(&id),None);
  let job=tokio::spawn(async move{
   trace.debug("session_task_started",format_args!(""));
   let(mut v,lost)=guard.as_mut().unwrap().run_controlled(&r.code,r.timeout_seconds.unwrap_or(a.config.timeout_seconds),control,&trace).await;v["session_created"]=json!(created);
-  if lost{let mut map=a.sessions.lock().await;map.remove(&id);*guard=None;}v
+  if lost{let mut map=a.sessions.lock().await;map.remove(&id);*guard=None;a.events.emit("session.closed",Some(&id),None);}else{drop(guard);a.events.emit("session.updated",Some(&id),None);}v
  });
  match job.await{Ok(v)=>Json(v).into_response(),Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Execution failed")}
 }
@@ -147,13 +149,15 @@ async fn start_execution(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Respo
  let Ok(r)=serde_json::from_slice::<Request>(&body)else{return error(StatusCode::BAD_REQUEST,"Invalid request");};
  if !matches!(r.repl_id.as_str(),"bash"|"python")||r.code.trim().is_empty()||r.code.len()>LIMIT||r.code.contains('\0')||r.timeout_seconds.is_some_and(|t|t==0||t>1800)||r.session_id.as_ref().is_some_and(|id|!valid_id(id)){return error(StatusCode::BAD_REQUEST,"Invalid request");}
  let mut jobs=a.jobs.lock().await;
+ let previous_count=jobs.len();
  jobs.retain(|_,j|j["finished_at"].as_u64().map(|t|now_seconds().saturating_sub(t)<1800).unwrap_or(true));
+ if jobs.len()!=previous_count{a.events.emit("state.invalidated",None,None);}
  if jobs.len()>=128||jobs.values().filter(|j|j["status"]=="running").count()>=8{return error(StatusCode::CONFLICT,"Execution limit reached");}
  let id=random_hex();let trace=Trace::from_start(id.clone(),accepted_start);
  trace.debug("async_registry_locked",format_args!(""));
  let initial=json!({"code":r.code,"execution_id":id,"status":"running","output":"","repl_id":r.repl_id,"session_id":r.session_id,"started_at":now_seconds(),"timeout_seconds":r.timeout_seconds.unwrap_or(a.config.timeout_seconds)});
- let control=Arc::new((AtomicBool::new(false),std::sync::Mutex::new((String::new(),false)),tokio::sync::watch::channel(0).0));
- a.controls.lock().await.insert(id.clone(),control.clone());jobs.insert(id.clone(),initial.clone());drop(jobs);
+ let control=Arc::new((AtomicBool::new(false),std::sync::Mutex::new((String::new(),false)),tokio::sync::watch::channel(0).0,Some(events::ExecutionEvents{bus:a.events.clone(),session_id:r.session_id.clone(),execution_id:id.clone()})));
+ a.controls.lock().await.insert(id.clone(),control.clone());jobs.insert(id.clone(),initial.clone());a.events.emit("execution.started",r.session_id.as_deref(),Some(&id));drop(jobs);
  trace.debug("async_accepted",format_args!(""));
  tokio::spawn(async move{
   trace.debug("async_task_started",format_args!(""));
@@ -169,6 +173,7 @@ async fn start_execution(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Respo
     if let Some(fields)=result.as_object(){for(k,v)in fields{job[k]=v.clone();}}
    }else{job["status"]=json!("error");job["output"]=json!(result["error"].as_str().unwrap_or("Execution failed"));job["exit_code"]=Value::Null;}
    job["finished_at"]=json!(now_seconds());
+   a.events.emit("execution.completed",job["session_id"].as_str(),Some(&id));
   }
   if let Some(control)=a.controls.lock().await.remove(&id){control.2.send_modify(|revision|*revision+=1);}
   drop(jobs);
@@ -234,7 +239,7 @@ async fn reset(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{
  let Ok(r)=serde_json::from_slice::<Reset>(&body)else{return error(StatusCode::BAD_REQUEST,"Invalid session");};
  if !valid_id(&r.session_id){return error(StatusCode::BAD_REQUEST,"Invalid session");}
  let mut map=a.sessions.lock().await;
- if let Some(slot)=map.get(&r.session_id).cloned(){let Ok(mut g)=slot.try_lock_owned()else{return error(StatusCode::CONFLICT,"Session busy");};map.remove(&r.session_id);*g=None;}
+ if let Some(slot)=map.get(&r.session_id).cloned(){let Ok(mut g)=slot.try_lock_owned()else{return error(StatusCode::CONFLICT,"Session busy");};map.remove(&r.session_id);*g=None;a.events.emit("session.closed",Some(&r.session_id),None);}
  Json(json!({"status":"ok"})).into_response()
 }
 async fn web_terminal()->Response{
@@ -252,8 +257,8 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
  let token=match std::env::var("MENTOR_TOKEN"){Ok(s) if s.len()>=32=>s,Ok(_)=>return Err("MENTOR_TOKEN must be at least 32 characters".into()),Err(std::env::VarError::NotPresent)=>random_hex(),Err(e)=>return Err(e.into())};
  let listener=tokio::net::TcpListener::bind(&config.bind).await?;
  eprintln!("Mentor listening on {}",listener.local_addr()?);eprintln!("Mentor token: {token}");
- let a=Arc::new(App{config,token,sessions:Mutex::new(HashMap::new()),stateless:Semaphore::new(1),jobs:Mutex::new(HashMap::new()),controls:Mutex::new(HashMap::new()),ws_slots:Arc::new(Semaphore::new(32))});
- let reaper=a.clone();tokio::spawn(async move{loop{tokio::time::sleep(Duration::from_secs(30)).await;let mut map=reaper.sessions.lock().await;map.retain(|_,slot|match slot.try_lock(){Ok(g)=>g.as_ref().map(|s|s.last.elapsed()<Duration::from_secs(reaper.config.idle_seconds)).unwrap_or(false),Err(_)=>true});}});
+ let a=Arc::new(App{config,token,sessions:Mutex::new(HashMap::new()),stateless:Semaphore::new(1),jobs:Mutex::new(HashMap::new()),controls:Mutex::new(HashMap::new()),ws_slots:Arc::new(Semaphore::new(32)),events:events::EventBus::new()});
+ let reaper=a.clone();tokio::spawn(async move{loop{tokio::time::sleep(Duration::from_secs(30)).await;let mut map=reaper.sessions.lock().await;map.retain(|id,slot|{let keep=match slot.try_lock(){Ok(g)=>g.as_ref().map(|s|s.last.elapsed()<Duration::from_secs(reaper.config.idle_seconds)).unwrap_or(false),Err(_)=>true};if !keep{reaper.events.emit("session.closed",Some(id),None);}keep});}});
  let app=Router::new().route("/ws/v1",get(websocket::upgrade)).route("/terminal",get(web_terminal)).route("/terminal.js",get(web_terminal_js)).route("/v1/repls",get(repls)).route("/v1/execute",post(execute)).route("/v1/executions",get(list_executions).post(start_execution)).route("/v1/executions/:id",get(execution_status)).route("/v1/executions/:id/cancel",post(cancel_execution)).route("/v1/sessions/reset",post(reset)).route("/v1/sessions/:id",get(session_metadata)).layer(DefaultBodyLimit::max(400000)).with_state(a.clone());
  axum::serve(listener,app).with_graceful_shutdown(async{let mut term=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");tokio::select!{_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}}).await?;
  a.sessions.lock().await.clear();Ok(())
@@ -298,7 +303,7 @@ cat_placeholder='unused'
  }
  #[tokio::test]async fn controlled_output_and_cancel(){
   let mut session=Session::spawn("bash",&Config::default()).unwrap();
-  let control=Arc::new((AtomicBool::new(false),std::sync::Mutex::new((String::new(),false)),tokio::sync::watch::channel(0).0));
+  let control=Arc::new((AtomicBool::new(false),std::sync::Mutex::new((String::new(),false)),tokio::sync::watch::channel(0).0,None));
   let observer=control.clone();
   let run=tokio::spawn(async move{session.run_controlled("echo ready; sleep 20",30,Some(control),&Trace::new(random_hex())).await});
   tokio::time::timeout(Duration::from_secs(5),async{

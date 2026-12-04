@@ -22,6 +22,8 @@ enum ClientMessage {
     Subscribe { execution_id: String },
     Unsubscribe { execution_id: String },
     Ping,
+    SubscribeEvents,
+    UnsubscribeEvents,
 }
 
 pub async fn upgrade(State(app): State<Arc<App>>, ws: WebSocketUpgrade) -> Response {
@@ -88,6 +90,8 @@ async fn multiplex(mut socket: WebSocket, app: Arc<App>) {
         fn drop(&mut self) { for task in self.0.values() { task.abort(); } }
     }
     let mut watchers = Watchers(HashMap::new());
+    let mut event_rx = app.events.subscribe();
+    let mut events_enabled = false;
     if !send(&mut socket, json!({"type":"ready"})).await { return; }
     let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
     heartbeat.tick().await;
@@ -109,6 +113,12 @@ async fn multiplex(mut socket: WebSocket, app: Arc<App>) {
                     _ => return,
                 };
                 match request {
+                    ClientMessage::SubscribeEvents => {
+                        event_rx = app.events.subscribe();
+                        events_enabled = true;
+                        if !send(&mut socket, json!({"type":"state.invalidated"})).await { return; }
+                    }
+                    ClientMessage::UnsubscribeEvents => { events_enabled = false; }
                     ClientMessage::Ping => {
                         if !send(&mut socket, json!({"type":"pong"})).await { return; }
                     }
@@ -146,6 +156,14 @@ async fn multiplex(mut socket: WebSocket, app: Arc<App>) {
                         }
                     }
                 }
+            }
+            event = event_rx.recv(), if events_enabled => {
+                let message = match event {
+                    Ok(value) => value,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => json!({"type":"state.invalidated"}),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                if !send(&mut socket, message).await { return; }
             }
             _ = notify.notified() => {
                 let ids = std::mem::take(&mut *dirty.lock().unwrap());

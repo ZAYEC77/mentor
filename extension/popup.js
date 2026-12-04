@@ -6,7 +6,7 @@ async function discover(base,token){
   if(!res.ok)throw Error("Discovery HTTP "+res.status);
   const {repls}=await res.json();
   if(!Array.isArray(repls)||!repls.length||repls.some(r=>typeof r.id!=="string"||!r.id||typeof r.name!=="string")||new Set(repls.map(r=>r.id)).size!==repls.length)throw Error("Invalid REPL list");
-  return repls.map(({id,name,persistent,async_execution,web_terminal,websocket_execution,default_timeout_seconds,max_timeout_seconds})=>({id,name,persistent:persistent===true,async_execution:async_execution===true,web_terminal:web_terminal===true,websocket_execution:websocket_execution===true,...(Number.isInteger(default_timeout_seconds)&&Number.isInteger(max_timeout_seconds)&&default_timeout_seconds>=1&&default_timeout_seconds<=max_timeout_seconds&&max_timeout_seconds<=1800?{default_timeout_seconds,max_timeout_seconds}:{})}));
+  return repls.map(({id,name,persistent,async_execution,web_terminal,websocket_execution,session_events,default_timeout_seconds,max_timeout_seconds})=>({id,name,persistent:persistent===true,async_execution:async_execution===true,web_terminal:web_terminal===true,websocket_execution:websocket_execution===true,session_events:session_events===true,...(Number.isInteger(default_timeout_seconds)&&Number.isInteger(max_timeout_seconds)&&default_timeout_seconds>=1&&default_timeout_seconds<=max_timeout_seconds&&max_timeout_seconds<=1800?{default_timeout_seconds,max_timeout_seconds}:{})}));
 }
 async function refreshServer(id){
   const original=servers.find(s=>s.id===id);
