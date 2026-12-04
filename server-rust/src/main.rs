@@ -92,7 +92,7 @@ fn authorized(a:&App,h:&HeaderMap)->bool{h.get("authorization").and_then(|v|v.to
 fn valid_id(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 async fn repls(State(a):State<Arc<App>>,h:HeaderMap)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
- Json(json!({"repls":[{"id":"bash","name":"Bash","persistent":true,"async_execution":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800},{"id":"python","name":"Python","persistent":true,"async_execution":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800}]})).into_response()
+ Json(json!({"repls":[{"id":"bash","name":"Bash","persistent":true,"async_execution":true,"web_terminal":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800},{"id":"python","name":"Python","persistent":true,"async_execution":true,"web_terminal":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800}]})).into_response()
 }
 #[derive(Deserialize)]
 struct Request{repl_id:String,code:String,session_id:Option<String>,timeout_seconds:Option<u64>}
@@ -129,13 +129,13 @@ async fn start_execution(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Respo
  jobs.retain(|_,j|j["finished_at"].as_u64().map(|t|now_seconds().saturating_sub(t)<1800).unwrap_or(true));
  if jobs.len()>=128||jobs.values().filter(|j|j["status"]=="running").count()>=8{return error(StatusCode::CONFLICT,"Execution limit reached");}
  let id=random_hex();
- let initial=json!({"execution_id":id,"status":"running","output":"","repl_id":r.repl_id,"session_id":r.session_id,"started_at":now_seconds(),"timeout_seconds":r.timeout_seconds.unwrap_or(a.config.timeout_seconds)});
+ let initial=json!({"code":r.code,"execution_id":id,"status":"running","output":"","repl_id":r.repl_id,"session_id":r.session_id,"started_at":now_seconds(),"timeout_seconds":r.timeout_seconds.unwrap_or(a.config.timeout_seconds)});
  let control=Arc::new((AtomicBool::new(false),std::sync::Mutex::new((String::new(),false))));
  a.controls.lock().await.insert(id.clone(),control.clone());jobs.insert(id.clone(),initial.clone());drop(jobs);
  tokio::spawn(async move{
   let response=execute_controlled(a.clone(),h,body,Some(control)).await;
   let status=response.status();
-  let result=match axum::body::to_bytes(response.into_body(),262144).await{
+  let result=match axum::body::to_bytes(response.into_body(),1048576).await{
    Ok(bytes)=>serde_json::from_slice::<Value>(&bytes).unwrap_or(json!({})),Err(_)=>json!({})
   };
   let mut jobs=a.jobs.lock().await;
@@ -162,7 +162,7 @@ async fn cancel_execution(State(a):State<Arc<App>>,h:HeaderMap,Path(id):Path<Str
 async fn list_executions(State(a):State<Arc<App>>,h:HeaderMap)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
  let jobs=a.jobs.lock().await;
- let items:Vec<Value>=jobs.values().map(|j|{let mut v=j.clone();v.as_object_mut().unwrap().remove("output");v}).collect();
+ let items:Vec<Value>=jobs.values().map(|j|{let mut v=j.clone();v.as_object_mut().unwrap().remove("output");v.as_object_mut().unwrap().remove("code");v}).collect();
  Json(json!({"executions":items})).into_response()
 }
 #[derive(Deserialize)]struct Reset{session_id:String}
@@ -176,7 +176,7 @@ fn process_cwd(pid:i32)->Option<String>{
   let size=std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
   let n=unsafe{libc::proc_pidinfo(pid,libc::PROC_PIDVNODEPATHINFO,0,(&mut info as *mut libc::proc_vnodepathinfo).cast(),size)};
   if n!=size{return None;}
-  let bytes=info.pvi_cdir.vip_path.iter().map(|&c|c as u8).take_while(|&c|c!=0).collect::<Vec<_>>();
+  let bytes=info.pvi_cdir.vip_path.iter().flatten().map(|&c|c as u8).take_while(|&c|c!=0).collect::<Vec<_>>();
   if bytes.is_empty(){None}else{Some(String::from_utf8_lossy(&bytes).into_owned())}
  }
  #[cfg(not(any(target_os="linux",target_os="macos")))]
@@ -203,6 +203,12 @@ async fn reset(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{
  if let Some(slot)=map.get(&r.session_id).cloned(){let Ok(mut g)=slot.try_lock_owned()else{return error(StatusCode::CONFLICT,"Session busy");};map.remove(&r.session_id);*g=None;}
  Json(json!({"status":"ok"})).into_response()
 }
+async fn web_terminal()->Response{
+ ([(axum::http::header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),(axum::http::header::CACHE_CONTROL,"no-store"),(axum::http::header::X_CONTENT_TYPE_OPTIONS,"nosniff")],axum::response::Html(include_str!("terminal.html"))).into_response()
+}
+async fn web_terminal_js()->Response{
+ ([(axum::http::header::CONTENT_TYPE,"text/javascript; charset=utf-8"),(axum::http::header::CACHE_CONTROL,"no-store"),(axum::http::header::X_CONTENT_TYPE_OPTIONS,"nosniff")],include_str!("terminal.js")).into_response()
+}
 #[tokio::main]
 async fn main()->Result<(),Box<dyn std::error::Error>>{
  if unsafe{libc::geteuid()}==0{return Err("Do not run Mentor as root".into());}
@@ -214,7 +220,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
  eprintln!("Mentor listening on {}",listener.local_addr()?);eprintln!("Mentor token: {token}");
  let a=Arc::new(App{config,token,sessions:Mutex::new(HashMap::new()),stateless:Semaphore::new(1),jobs:Mutex::new(HashMap::new()),controls:Mutex::new(HashMap::new())});
  let reaper=a.clone();tokio::spawn(async move{loop{tokio::time::sleep(Duration::from_secs(30)).await;let mut map=reaper.sessions.lock().await;map.retain(|_,slot|match slot.try_lock(){Ok(g)=>g.as_ref().map(|s|s.last.elapsed()<Duration::from_secs(reaper.config.idle_seconds)).unwrap_or(false),Err(_)=>true});}});
- let app=Router::new().route("/v1/repls",get(repls)).route("/v1/execute",post(execute)).route("/v1/executions",get(list_executions).post(start_execution)).route("/v1/executions/:id",get(execution_status)).route("/v1/executions/:id/cancel",post(cancel_execution)).route("/v1/sessions/reset",post(reset)).route("/v1/sessions/:id",get(session_metadata)).layer(DefaultBodyLimit::max(400000)).with_state(a.clone());
+ let app=Router::new().route("/terminal",get(web_terminal)).route("/terminal.js",get(web_terminal_js)).route("/v1/repls",get(repls)).route("/v1/execute",post(execute)).route("/v1/executions",get(list_executions).post(start_execution)).route("/v1/executions/:id",get(execution_status)).route("/v1/executions/:id/cancel",post(cancel_execution)).route("/v1/sessions/reset",post(reset)).route("/v1/sessions/:id",get(session_metadata)).layer(DefaultBodyLimit::max(400000)).with_state(a.clone());
  axum::serve(listener,app).with_graceful_shutdown(async{let mut term=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");tokio::select!{_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}}).await?;
  a.sessions.lock().await.clear();Ok(())
 }

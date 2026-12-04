@@ -19,3 +19,7 @@ Run without a configuration file:
 Select an active IPv4 or IPv6 interface address, then configure the port, initial working directory, environment inheritance, Bash login shell, default execution timeout and idle session lifetime. Press Enter to accept the displayed defaults. The interactive working directory defaults to the directory from which you start the server; the TOML default remains /tmp. Loopback is the safe default; binding a non-loopback address requires explicit confirmation. The settings apply to the current process only. The token is generated at startup as before, unless MENTOR_TOKEN is set.
 
 For unattended startup, always pass --config. Without a terminal and without a config file the server exits with an explanation rather than waiting for input. Existing TOML files continue to work without prompts.
+
+## Web terminal
+
+Open `/terminal` on the same server address and enter the server token. Select an existing persistent session from recent executions, or create a new session. The console uses the same execution API and interpreter state as the extension, with live polling and cancellation. The most recent 20 executions are rendered; command text and output are held in the bounded in-memory execution registry, not persisted. The browser keeps the token in memory only. The page is embedded in the binary and has no external assets. This is a command-oriented REPL viewer, not a PTY: interactive stdin, terminal resize and full-screen applications are not supported. Only use on a trusted network.

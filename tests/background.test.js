@@ -7,18 +7,18 @@ const source = fs.readFileSync(require.resolve("../extension/background.js"), "u
 
 function harness(responder = () => ({status:"ok",output:"hello",exit_code:0})) {
   let listener;
-  const calls = [];
+  const calls = [], tabs = [];
   const state = {
     servers: [{id:"s", name:"Server", url:"http://localhost:8080", token:"test", repls:[{id:"bash",name:"Bash",persistent:true}]}],
     selected:{serverId:"s",replId:"bash"}, sessionSalt:"test-salt", sessionMode:true
   };
-  const chrome = {runtime:{id:"mentor",onMessage:{addListener(fn){listener=fn;}}},
+  const chrome = {tabs:{create:async options=>{tabs.push(options);}},runtime:{id:"mentor",onMessage:{addListener(fn){listener=fn;}}},
     storage:{local:{setAccessLevel:async()=>{},get:async()=>structuredClone(state),set:async values=>Object.assign(state,values)}}};
-  vm.runInNewContext(source,{chrome,crypto:webcrypto,TextEncoder,TextDecoder,URL,AbortSignal,
+  vm.runInNewContext(source,{chrome,crypto:webcrypto,TextEncoder,TextDecoder,URL,URLSearchParams,AbortSignal,
     fetch:async (url,options)=>{calls.push({url,options});return new Response(JSON.stringify(responder(url,options)));}});
   const sender={id:"mentor",tab:{id:1},frameId:0,url:"https://chatgpt.com/c/test"};
   const send=(m,s=sender)=>new Promise(resolve=>listener(m,s,resolve));
-  return {state,calls,send,sender};
+  return {state,calls,tabs,send,sender};
 }
 function execute(target,code="echo hello") {
   return {type:"execute",serverId:target.serverId,replId:target.replId,sessionId:target.sessionId,targetVersion:target.targetVersion,code};
@@ -126,4 +126,27 @@ test("target selector returns no credentials and rejects unknown targets",async(
   await h.send({type:"selectTarget",serverId:"s",replId:"python"});
   assert.equal((await h.send({type:"target"})).value.replId,"python");
   assert.equal(h.calls.length,0);
+});
+
+test("open terminal preserves session identity without exposing token or executing code",async()=>{
+  const h=harness();
+  h.state.servers[0].repls[0].async_execution=true;
+  const {value:legacy}=await h.send({type:"target"});
+  assert.match((await h.send({...execute(legacy),type:"openTerminal"})).error,/does not advertise/);
+  h.state.servers[0].repls[0].web_terminal=true;
+  const {value:t}=await h.send({type:"target"});
+  const reply=await h.send({...execute(t),type:"openTerminal"});
+  assert.equal(reply.value.ok,true);
+  assert.equal(h.tabs.length,1);
+  const url=new URL(h.tabs[0].url);
+  assert.equal(url.origin,"http://localhost:8080");
+  assert.equal(url.pathname,"/terminal");
+  assert.equal(url.search,"");
+  const fragment=new URLSearchParams(url.hash.slice(1));
+  assert.equal(fragment.get("session"),t.sessionId);
+  assert.equal(fragment.get("repl"),"bash");
+  assert.equal(fragment.has("token"),false);
+  assert.equal(h.calls.length,0);
+  assert.match((await h.send({...execute(t),type:"openTerminal",sessionId:"b".repeat(64)})).error,/Target changed/);
+  assert.equal(h.tabs.length,1);
 });

@@ -8,10 +8,14 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: node --check server-rust/src/terminal.js
       - run: cargo test --manifest-path server-rust/Cargo.toml
       - run: |
           cargo build --manifest-path server-rust/Cargo.toml
@@ -26,6 +30,7 @@ jobs:
           test "${#MENTOR_TEST_TOKEN}" = 64
           export MENTOR_TEST_URL=http://127.0.0.1:8090
           python3 server/smoke.py
+          python3 server/smoke_web_terminal.py
   build:
     runs-on: ${{ matrix.runner }}
     strategy:
