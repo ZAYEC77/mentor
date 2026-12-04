@@ -98,7 +98,13 @@ impl Session{
  }
 }
 fn append(out:&mut Vec<u8>,data:&[u8],truncated:&mut bool){let n=(LIMIT-out.len()).min(data.len());out.extend_from_slice(&data[..n]);*truncated|=n<data.len();}
-type Slot=Arc<Mutex<Option<Session>>>;
+#[derive(Clone)]
+struct Slot{target:String,session:Arc<Mutex<Option<Session>>>}
+impl Slot{
+ fn new(target:&str)->Self{Self{target:target.into(),session:Arc::new(Mutex::new(None))}}
+ fn try_lock_owned(self)->Result<tokio::sync::OwnedMutexGuard<Option<Session>>,tokio::sync::TryLockError>{self.session.try_lock_owned()}
+ fn try_lock(&self)->Result<tokio::sync::MutexGuard<'_,Option<Session>>,tokio::sync::TryLockError>{self.session.try_lock()}
+}
 struct App{config:Config,token:String,sessions:Mutex<HashMap<String,Slot>>,stateless:Semaphore,jobs:Mutex<HashMap<String,Value>>,controls:Mutex<HashMap<String,Control>>,ws_slots:Arc<Semaphore>,events:events::EventBus}
 fn error(status:StatusCode,msg:&str)->Response{(status,Json(json!({"error":msg}))).into_response()}
 fn authorized(a:&App,h:&HeaderMap)->bool{h.get("authorization").and_then(|v|v.to_str().ok()).and_then(|s|s.strip_prefix("Bearer ")).map(|s|bool::from(s.as_bytes().ct_eq(a.token.as_bytes()))).unwrap_or(false)}
@@ -126,7 +132,7 @@ async fn execute_controlled(a:Arc<App>,h:HeaderMap,body:Bytes,control:Option<Con
  if !valid_id(&id){return error(StatusCode::BAD_REQUEST,"Invalid session");}
  let lock_start=Instant::now();let mut map=a.sessions.lock().await;trace.debug("session_registry_locked",format_args!("wait_ms={:.3}",millis(lock_start.elapsed())));let created=!map.contains_key(&id);
  if created&&map.len()>=8{return error(StatusCode::CONFLICT,"Session limit reached");}
- let slot=map.entry(id.clone()).or_insert_with(||Arc::new(Mutex::new(None))).clone();
+ let slot=map.entry(id.clone()).or_insert_with(||Slot::new(&r.repl_id)).clone();
  let Ok(mut guard)=slot.try_lock_owned()else{trace.debug("session_busy",format_args!(""));return error(StatusCode::CONFLICT,"Session busy");};
  trace.debug("session_acquired",format_args!("created={created}"));
  let spawn_start=Instant::now();
@@ -221,18 +227,35 @@ fn process_cwd(pid:i32)->Option<String>{
  #[cfg(not(any(target_os="linux",target_os="macos")))]
  {let _=pid;None}
 }
+// The immutable target belongs to the registry slot, so listing a running
+// session never waits for its execution lock or guesses from execution history.
+fn slot_metadata(slot:&Slot)->Value{
+ match slot.try_lock(){
+  Ok(mut guard)=>match guard.as_mut(){
+   Some(s)=>{if matches!(s.child.try_wait(),Ok(None)){json!({"status":"idle","pid":s.pid,"cwd":process_cwd(s.pid),"repl_id":slot.target})}else{json!({"status":"not_started","pid":null,"cwd":null,"repl_id":slot.target})}},
+   _=>json!({"status":"not_started","pid":null,"cwd":null,"repl_id":slot.target})
+  },
+  Err(_)=>json!({"status":"running","pid":null,"cwd":null,"repl_id":slot.target})
+ }
+}
+async fn list_sessions(State(a):State<Arc<App>>,h:HeaderMap)->Response{
+ if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
+ let map=a.sessions.lock().await;
+ let mut sessions:Vec<Value>=map.iter().filter_map(|(id,slot)|{
+  let mut item=slot_metadata(slot);
+  if item["status"]=="not_started"{return None;}
+  item["session_id"]=json!(id);
+  Some(item)
+ }).collect();
+ sessions.sort_by(|a,b|a["session_id"].as_str().cmp(&b["session_id"].as_str()));
+ Json(json!({"sessions":sessions})).into_response()
+}
 async fn session_metadata(State(a):State<Arc<App>>,h:HeaderMap,Path(id):Path<String>)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
  if !valid_id(&id){return error(StatusCode::BAD_REQUEST,"Invalid session");}
  let map=a.sessions.lock().await;
  let Some(slot)=map.get(&id).cloned()else{return Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response();};
- match slot.try_lock_owned(){
-  Ok(mut guard)=>match guard.as_mut(){
-   Some(s)=>{if matches!(s.child.try_wait(),Ok(None)){Json(json!({"status":"idle","pid":s.pid,"cwd":process_cwd(s.pid),"repl_id":s.target})).into_response()}else{Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response()}},
-   _=>Json(json!({"status":"not_started","pid":null,"cwd":null})).into_response()
-  },
-  Err(_)=>Json(json!({"status":"running","pid":null,"cwd":null})).into_response()
- }
+ Json(slot_metadata(&slot)).into_response()
 }
 async fn reset(State(a):State<Arc<App>>,h:HeaderMap,body:Bytes)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
@@ -259,7 +282,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
  eprintln!("Mentor listening on {}",listener.local_addr()?);eprintln!("Mentor token: {token}");
  let a=Arc::new(App{config,token,sessions:Mutex::new(HashMap::new()),stateless:Semaphore::new(1),jobs:Mutex::new(HashMap::new()),controls:Mutex::new(HashMap::new()),ws_slots:Arc::new(Semaphore::new(32)),events:events::EventBus::new()});
  let reaper=a.clone();tokio::spawn(async move{loop{tokio::time::sleep(Duration::from_secs(30)).await;let mut map=reaper.sessions.lock().await;map.retain(|id,slot|{let keep=match slot.try_lock(){Ok(g)=>g.as_ref().map(|s|s.last.elapsed()<Duration::from_secs(reaper.config.idle_seconds)).unwrap_or(false),Err(_)=>true};if !keep{reaper.events.emit("session.closed",Some(id),None);}keep});}});
- let app=Router::new().route("/ws/v1",get(websocket::upgrade)).route("/terminal",get(web_terminal)).route("/terminal.js",get(web_terminal_js)).route("/v1/repls",get(repls)).route("/v1/execute",post(execute)).route("/v1/executions",get(list_executions).post(start_execution)).route("/v1/executions/:id",get(execution_status)).route("/v1/executions/:id/cancel",post(cancel_execution)).route("/v1/sessions/reset",post(reset)).route("/v1/sessions/:id",get(session_metadata)).layer(DefaultBodyLimit::max(400000)).with_state(a.clone());
+ let app=Router::new().route("/ws/v1",get(websocket::upgrade)).route("/terminal",get(web_terminal)).route("/terminal.js",get(web_terminal_js)).route("/v1/repls",get(repls)).route("/v1/execute",post(execute)).route("/v1/executions",get(list_executions).post(start_execution)).route("/v1/executions/:id",get(execution_status)).route("/v1/executions/:id/cancel",post(cancel_execution)).route("/v1/sessions",get(list_sessions)).route("/v1/sessions/reset",post(reset)).route("/v1/sessions/:id",get(session_metadata)).layer(DefaultBodyLimit::max(400000)).with_state(a.clone());
  axum::serve(listener,app).with_graceful_shutdown(async{let mut term=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");tokio::select!{_=tokio::signal::ctrl_c()=>{},_=term.recv()=>{}}}).await?;
  a.sessions.lock().await.clear();Ok(())
 }
