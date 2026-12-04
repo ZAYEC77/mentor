@@ -1,28 +1,70 @@
-// Wait for a changed cumulative snapshot. Never send execution commands over a
-// reconnecting socket: HTTP POST remains the only submission path.
+// One multiplexed connection per configured server. Only read-only subscriptions
+// are replayed; execution submission remains an explicit HTTP POST.
+const liveConnections=new Map();
 function waitForSnapshot(server, executionId, previousOutput) {
-  return new Promise((resolve,reject)=>{
+  const key=server.id;
+  let connection=liveConnections.get(key);
+  if(connection&&(connection.url!==server.url||connection.token!==server.token)){
+    connection.close(Error("Server configuration changed"));connection=null;
+  }
+  if(!connection){
     const url=new URL(server.url.replace(/\/$/,"")+"/ws/v1");
     url.protocol=url.protocol==="https:"?"wss:":"ws:";
-    let socket, timer, settled=false;
-    const finish=(error,value)=>{
-      if(settled)return;settled=true;clearTimeout(timer);
-      if(socket){socket.onopen=socket.onmessage=socket.onerror=socket.onclose=null;try{socket.close();}catch{}}
-      if(error)reject(error);else resolve(value);
+    const socket=new WebSocket(url.href);
+    const entries=new Map();
+    let ready=false,closed=false,idleTimer;
+    const send=message=>socket.send(JSON.stringify(message));
+    const close=error=>{
+      if(closed)return;closed=true;clearTimeout(idleTimer);
+      if(liveConnections.get(key)===connection)liveConnections.delete(key);
+      socket.onopen=socket.onmessage=socket.onerror=socket.onclose=null;
+      for(const entry of entries.values())for(const waiter of entry.waiters){clearTimeout(waiter.timer);waiter.reject(error);}
+      entries.clear();try{socket.close();}catch{}
     };
-    try{socket=new WebSocket(url.href);}catch(e){finish(e);return;}
-    timer=setTimeout(()=>finish(Error("WebSocket wait expired")),20000);
-    socket.onopen=()=>{try{socket.send(JSON.stringify({token:server.token,execution_id:executionId}));}catch(e){finish(e);}};
-    socket.onerror=socket.onclose=()=>finish(Error("WebSocket unavailable"));
+    const idle=()=>{clearTimeout(idleTimer);if(!entries.size)idleTimer=setTimeout(()=>close(Error("Idle connection")),30000);};
+    const remove=(id,entry)=>{
+      if(entry.waiters.size)return;
+      entries.delete(id);
+      if(ready&&!entry.terminal){try{send({type:"unsubscribe",execution_id:id});}catch(e){close(e);}}
+      idle();
+    };
+    connection={url:server.url,token:server.token,close,wait(id,previous){
+      if(closed)return Promise.reject(Error("WebSocket closed"));
+      clearTimeout(idleTimer);
+      let entry=entries.get(id);
+      const fresh=!entry;
+      if(fresh){entry={waiters:new Set(),terminal:false};entries.set(id,entry);}
+      return new Promise((resolve,reject)=>{
+        const waiter={resolve,reject,previous,timer:null};
+        entry.waiters.add(waiter);
+        waiter.timer=setTimeout(()=>{entry.waiters.delete(waiter);reject(Error("WebSocket wait expired"));remove(id,entry);},20000);
+        if(ready&&fresh){try{send({type:"subscribe",execution_id:id});}catch(e){close(e);}}
+      });
+    }};
+    liveConnections.set(key,connection);
+    socket.onopen=()=>{try{send({token:server.token});}catch(e){close(e);}};
+    socket.onerror=socket.onclose=()=>close(Error("WebSocket unavailable"));
     socket.onmessage=event=>{
       try{
         if(typeof event.data!=="string"||event.data.length>1048576)throw Error("Invalid WebSocket response");
-        const message=JSON.parse(event.data), snapshot=message.execution;
-        if(message.type!=="execution.snapshot"||snapshot?.execution_id!==executionId||typeof snapshot.output!=="string")throw Error("Invalid WebSocket snapshot");
-        if(snapshot.status!=="running"||snapshot.output.slice(0,64000)!==previousOutput)finish(null,snapshot);
-      }catch(e){finish(e);}
+        const message=JSON.parse(event.data);
+        if(message.type==="ready"&&!ready){ready=true;for(const id of entries.keys())send({type:"subscribe",execution_id:id});return;}
+        if(!ready)throw Error("WebSocket not authenticated");
+        if(message.type==="heartbeat"){send({type:"ping"});return;}
+        if(message.type==="pong")return;
+        const snapshot=message.execution,id=message.type==="error"?message.execution_id:snapshot?.execution_id;
+        const entry=entries.get(id);if(!entry)return;
+        if(message.type==="error"){for(const waiter of entry.waiters){clearTimeout(waiter.timer);waiter.reject(Error("Subscription unavailable"));}entry.waiters.clear();entry.terminal=true;remove(id,entry);return;}
+        if(message.type!=="execution.snapshot"||typeof snapshot.output!=="string"||!["running","ok","error","timeout","cancelled"].includes(snapshot.status))throw Error("Invalid WebSocket snapshot");
+        entry.terminal=snapshot.status!=="running";
+        for(const waiter of entry.waiters){
+          if(entry.terminal||snapshot.output.slice(0,64000)!==waiter.previous){entry.waiters.delete(waiter);clearTimeout(waiter.timer);waiter.resolve(snapshot);}
+        }
+        remove(id,entry);
+      }catch(e){close(e);}
     };
-  });
+  }
+  return connection.wait(executionId,previousOutput);
 }
 const ready = chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
 async function handle(m, sender) {
