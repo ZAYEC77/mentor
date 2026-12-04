@@ -39,7 +39,7 @@ with sync_playwright() as p:
       window.__mentorTestExecution.open({target:{label:'Test',url:'local'},source:'echo old',onInsert:text=>{document.querySelector('#composer').value+=text;return true;}})
         .then(value => window.result = value);
     }""")
-    # Closed shadow DOM: interact with the actual focused editor via keyboard.
+    # The fixture exposes the shadow root for assertions; typing uses real keyboard events.
     page.keyboard.press("Control+a")
     page.keyboard.type("echo new")
     page.keyboard.press("End")
@@ -83,6 +83,23 @@ with sync_playwright() as p:
     page.evaluate("window.result.complete({result:{status:'ok',output:'late'},text:'late',durationMs:12})")
     assert page.locator("dialog").count() == 0
     assert page.locator("#composer").input_value() == "finalfull record"
+    page.evaluate("""() => {
+      window.result = 'pending';
+      window.stopCount = 0;
+      window.__mentorTestExecution.open({target:{label:'Test',url:'local'},source:'pwd',onInsert:()=>false})
+        .then(value => window.result = value);
+    }""")
+    page.get_by_role("button", name="Execute", exact=True).click()
+    page.wait_for_function("window.result !== 'pending'")
+    page.evaluate("window.result.setStop(async()=>{window.stopCount++})")
+    page.get_by_role("button", name="Stop", exact=True).click()
+    assert page.evaluate("window.stopCount") == 1
+    page.evaluate("window.result.complete({result:{status:'cancelled',output:'partial'},text:'cancelled',durationMs:12})")
+    page.get_by_role("button", name="Insert code and output").click()
+    assert page.locator("dialog").is_visible()
+    assert page.locator("#output").input_value() == "partial"
+    assert page.locator("#composer").input_value() == "finalfull record"
+    page.get_by_role("button", name="Close", exact=True).click()
     page.locator("#composer").fill("")
     page.locator("#composer").press_sequentially("normal chat")
     assert page.locator("#composer").input_value() == "normal chat"
