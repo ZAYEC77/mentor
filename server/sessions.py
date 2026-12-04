@@ -193,6 +193,28 @@ class SessionStore:
             session.last_used = time.monotonic()
             session.lock.release()
 
+    def metadata(self, key):
+        if not isinstance(key, str) or not SESSION_ID.fullmatch(key):
+            raise ValueError("Invalid session ID")
+        with self.lock:
+            session = self.items.get(key)
+            if session is None or session.proc.poll() is not None:
+                return {"status": "not_started", "pid": None, "cwd": None}
+            pid = session.proc.pid
+            cwd = None
+            try:
+                if os.path.isdir("/proc"):
+                    cwd = os.readlink(f"/proc/{pid}/cwd")
+                elif os.path.isfile("/usr/sbin/lsof"):
+                    info = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn0"], capture_output=True, timeout=2, check=False)
+                    for field in info.stdout.split(b"\0"):
+                        if field.startswith(b"n/"):
+                            cwd = os.fsdecode(field[1:])
+                            break
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            return {"status": "running" if session.lock.locked() else "idle", "pid": pid, "cwd": cwd, "repl_id": session.target}
+
     def reset(self, key):
         if not isinstance(key, str) or not SESSION_ID.fullmatch(key):
             raise ValueError("Invalid session ID")
