@@ -7,7 +7,7 @@ Manifest V3 extension for ChatGPT code blocks and user-selected remote execution
 1. Open chrome://extensions, enable Developer mode, then Load unpacked and choose the extension directory.
 2. Start a trusted compatible server. Open Mentor's popup, add its base URL, name and token, and grant its host permission.
 3. Select a discovered target. Reload ChatGPT. Click ▶ above a code block and review or edit the code in Mentor’s modal and explicitly approve the displayed destination. Ctrl/Cmd+Enter executes; Escape closes the dialog.
-4. Execution records (actual approved code, combined output, status, exit code when available and client duration) appear below the block and appear in the execution dialog. Choose Insert code and output for a Markdown execution record with dynamically sized fences, Insert output for plain output, or Close to dismiss without insertion. Records below blocks are page-local and disappear on reload; no durable history is stored yet. Mentor never sends the composer automatically.
+4. Execution records (actual approved code, combined output, status, exit code when available and client duration) appear below the block and in the execution dialog. Closing a running dialog leaves the execution running; use Stop to cancel. Choose Insert code and output for a Markdown execution record with dynamically sized fences, Insert output for plain output, or Close to dismiss without insertion. Records below blocks are page-local and disappear on reload; no durable history is stored yet. Mentor never sends the composer automatically.
 
 ## Reference server (Linux)
 

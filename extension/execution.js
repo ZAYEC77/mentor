@@ -7,14 +7,13 @@ const MentorExecution = (() => {
     const delimiter = "\x60".repeat(longest + 1);
     return delimiter + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + delimiter;
   }
-  function format({label, result, code, durationMs, modified, language}) {
-    const flags = [result.sessionCreated && "New session", result.sessionLost && "Session lost; next execution starts fresh", result.truncated && "Output truncated"].filter(Boolean);
-    return "\n\nMentor execution (" + label.replace(/[\r\n]/g, " ") + ", " + result.status + ")\n" +
-      "Duration (client): " + durationMs + " ms\n" +
-      (Number.isInteger(result.exitCode) ? "Exit code: " + result.exitCode + "\n" : "") +
-      (modified ? "Command edited before execution\n" : "") +
-      (flags.length ? flags.join("; ") + "\n" : "") +
-      (result.unconfirmed ? "\nExecution outcome unknown; do not retry automatically.\n\nRequested code:\n" : "\nExecuted code:\n") + fence(code, language) + (result.unconfirmed ? "\n\nRequest error:\n" : "\n\nOutput:\n") + fence(result.output, "text") + "\n";
+  function format({result, code, modified, language}) {
+    const flags = [modified && "Command edited before execution", result.sessionCreated && "New session", result.sessionLost && "Session lost; next execution starts fresh", result.truncated && "Output truncated"].filter(Boolean);
+    return "\n" + (flags.length ? flags.join("; ") + "\n" : "") +
+      (result.unconfirmed ? "\nExecution outcome unknown; do not retry automatically.\n\nRequested code:\n" : "\nExecuted code:\n") +
+      fence(code, language) + (result.unconfirmed ? "\n\nRequest error:\n" : "\n\nOutput:\n") +
+      fence(result.output ?? "", "text") + "\n" +
+      (Number.isInteger(result.exitCode) ? "Exit code: " + result.exitCode + "\n" : "");
   }
   let active = false;
   let intercept = null;
@@ -64,7 +63,7 @@ const MentorExecution = (() => {
       update();
     }
     return new Promise(resolve => {
-      let settled = false;
+      let settled = false, inserting = false;
       let observer, timer;
       const finish = value => {
         if (settled) return;
@@ -73,7 +72,7 @@ const MentorExecution = (() => {
         active = false;
         intercept = null;
         if (dialog.open) dialog.close(); host.remove();
-        if (previous?.isConnected && !completed) previous.focus();
+        if (previous?.isConnected && !inserting) previous.focus();
         resolve(value);
       };
       const approve = e => {
@@ -86,6 +85,7 @@ const MentorExecution = (() => {
         editor.readOnly = true;
         $("restore").disabled = true;
         if (timeout) timeout.disabled = true;
+        $("execute").disabled = true;
         $("execute").hidden = true;
         $("cancel").textContent = "Close";
         $("result").hidden = false;
@@ -94,16 +94,19 @@ const MentorExecution = (() => {
           code: editor.value,
           ...(timeoutEnabled?{timeoutSeconds:timeout.valueAsNumber}:{}),
           progress(reply) {
-            if (settled) return;
-            $("output").value = reply.output || "";
+            if (settled || completed) return;
+            const output = $("output");
+            const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 24;
+            output.value = reply.output || "";
+            if (follow) output.scrollTop = output.scrollHeight;
           },
           setStop(callback) {
-            if (settled) return;
+            if (settled || completed) return;
             stopExecution = callback;
             $("stop").hidden = !callback;
           },
           complete({result, text, durationMs}) {
-            if (settled) return;
+            if (settled || completed) return;
             completed = true;
             fullText = text;
             outputText = String(result.output ?? "");
@@ -126,14 +129,16 @@ const MentorExecution = (() => {
           catch (error) { if (!settled && !completed) { $("stop").disabled = false; $("execution-status").textContent = String(error.message || error); } }
         });
         const insertResult = (e, text) => {
-          if (!e.isTrusted || !completed || settled || !isCurrent()) return;
+          if (!e.isTrusted || !completed || settled || !isCurrent() || !text) return;
           // The composer is inert while showModal() is active. Close first,
           // then insert synchronously into the now accessible composer.
+          inserting = true;
           dialog.close();
           let inserted = false;
           try { inserted = onInsert(text); } catch {}
           if (inserted) finish(null);
           else if (host.isConnected && isCurrent()) {
+            inserting = false;
             try { dialog.showModal(); $("execution-status").textContent = "Composer unavailable; retry insertion or copy output."; }
             catch { finish(null); }
           } else finish(null);
