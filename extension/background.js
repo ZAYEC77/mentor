@@ -1,3 +1,29 @@
+// Wait for a changed cumulative snapshot. Never send execution commands over a
+// reconnecting socket: HTTP POST remains the only submission path.
+function waitForSnapshot(server, executionId, previousOutput) {
+  return new Promise((resolve,reject)=>{
+    const url=new URL(server.url.replace(/\/$/,"")+"/ws/v1");
+    url.protocol=url.protocol==="https:"?"wss:":"ws:";
+    let socket, timer, settled=false;
+    const finish=(error,value)=>{
+      if(settled)return;settled=true;clearTimeout(timer);
+      if(socket){socket.onopen=socket.onmessage=socket.onerror=socket.onclose=null;try{socket.close();}catch{}}
+      if(error)reject(error);else resolve(value);
+    };
+    try{socket=new WebSocket(url.href);}catch(e){finish(e);return;}
+    timer=setTimeout(()=>finish(Error("WebSocket wait expired")),20000);
+    socket.onopen=()=>{try{socket.send(JSON.stringify({token:server.token,execution_id:executionId}));}catch(e){finish(e);}};
+    socket.onerror=socket.onclose=()=>finish(Error("WebSocket unavailable"));
+    socket.onmessage=event=>{
+      try{
+        if(typeof event.data!=="string"||event.data.length>1048576)throw Error("Invalid WebSocket response");
+        const message=JSON.parse(event.data), snapshot=message.execution;
+        if(message.type!=="execution.snapshot"||snapshot?.execution_id!==executionId||typeof snapshot.output!=="string")throw Error("Invalid WebSocket snapshot");
+        if(snapshot.status!=="running"||snapshot.output.slice(0,64000)!==previousOutput)finish(null,snapshot);
+      }catch(e){finish(e);}
+    };
+  });
+}
 const ready = chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"});
 async function handle(m, sender) {
   await ready;
@@ -18,9 +44,9 @@ async function handle(m, sender) {
   if (persistent && !sessionSalt) throw Error("Open Mentor popup to initialize sessions.");
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([sessionSalt,server.id,repl.id,scope,sessionEpoch])));
   const sessionId = persistent ? Array.from(new Uint8Array(bytes), b=>b.toString(16).padStart(2,"0")).join("") : null;
-  const configBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([server.url,server.name,repl.name,persistent,repl.async_execution===true,repl.web_terminal===true,repl.default_timeout_seconds,repl.max_timeout_seconds])));
+  const configBytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([server.url,server.name,repl.name,persistent,repl.async_execution===true,repl.web_terminal===true,repl.websocket_execution===true,repl.default_timeout_seconds,repl.max_timeout_seconds])));
   const targetVersion = Array.from(new Uint8Array(configBytes), b=>b.toString(16).padStart(2,"0")).join("");
-  const target = {defaultTimeout:repl.default_timeout_seconds??null,maxTimeout:repl.max_timeout_seconds??null,asyncExecution:repl.async_execution===true,webTerminal:repl.web_terminal===true,targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name};
+  const target = {defaultTimeout:repl.default_timeout_seconds??null,maxTimeout:repl.max_timeout_seconds??null,asyncExecution:repl.async_execution===true,webTerminal:repl.web_terminal===true,websocketExecution:repl.websocket_execution===true,targetVersion,url:server.url,sessionId,persistent,serverId:server.id, replId:repl.id, label:server.name+" / "+repl.name};
   if (m.type === "target") return target;
   if (!["execute","reset","poll","cancel","list","metadata","openTerminal"].includes(m.type) || m.serverId !== server.id || m.replId !== repl.id || m.sessionId !== sessionId || m.targetVersion !== targetVersion) throw Error("Target changed; try again.");
   if (m.type === "reset" && !persistent) throw Error("No persistent session");
@@ -38,6 +64,13 @@ async function handle(m, sender) {
   if (m.type==="list" && (!persistent || !target.asyncExecution)) return {executions:[]};
   if(m.type==="metadata"&&!persistent)return {status:"stateless",pid:null,cwd:null};
   const endpoint=m.type==="metadata"?"/v1/sessions/"+sessionId:m.type==="list"?"/v1/executions":m.type==="cancel"?"/v1/executions/"+m.executionId+"/cancel":m.type==="poll"?"/v1/executions/"+m.executionId:m.type==="reset"?"/v1/sessions/reset":target.asyncExecution?"/v1/executions":"/v1/execute";
+  let result;
+  if(m.type==="poll"&&m.wait===true&&target.websocketExecution&&typeof m.previousOutput==="string"&&m.previousOutput.length<=64000){
+    try{result=await waitForSnapshot(server,m.executionId,m.previousOutput);}catch{
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+  }
+  if(result===undefined){
   const response = await fetch(server.url.replace(/\/$/,"")+endpoint, {
     method:["poll","list","metadata"].includes(m.type)?"GET":"POST", headers:{"Content-Type":"application/json","Authorization":"Bearer "+server.token},
     body:["poll","cancel","list","metadata"].includes(m.type)?undefined:JSON.stringify({repl_id:repl.id,code:m.code,...(m.type==="execute"&&m.timeoutSeconds!==undefined?{timeout_seconds:m.timeoutSeconds}:{}),...(persistent?{session_id:sessionId}:{})}), redirect:"error", credentials:"omit",
@@ -47,7 +80,8 @@ async function handle(m, sender) {
   if (m.type==="reset") return target;
   const reader = response.body.getReader(); let size=0; const decoder=new TextDecoder(); let raw="";
   try { while(true){const {done,value}=await reader.read(); if(done)break; size+=value.byteLength; if(size>1048576)throw Error("Response too large"); raw+=decoder.decode(value,{stream:true});} raw+=decoder.decode(); } finally { await reader.cancel().catch(()=>{}); }
-  const result=JSON.parse(raw);
+  result=JSON.parse(raw);
+  }
   if(m.type==="metadata"){
     if(!["idle","running","not_started"].includes(result.status)||result.repl_id&&result.repl_id!==repl.id)throw Error("Invalid session metadata");
     return {status:result.status,pid:Number.isSafeInteger(result.pid)&&result.pid>0?result.pid:null,cwd:typeof result.cwd==="string"?result.cwd.slice(0,16384):null};
