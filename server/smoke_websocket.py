@@ -121,7 +121,35 @@ def main():
         assert receive_message(stream) == {"type": "pong"}
         send(sock, {"type": "subscribe", "execution_id": execution_id})
         assert receive(stream) == api("/v1/executions/" + execution_id)
-    print("WebSocket authentication, reconnect, multiplexing and HTTP recovery passed")
+    sock, stream = connect()
+    with sock, stream:
+        assert receive_message(stream) == {"type": "ready"}
+        send(sock, {"type": "subscribe_events"})
+        assert receive_message(stream)["type"] == "state.invalidated"
+        session_id = os.urandom(32).hex()
+        job = api("/v1/executions", {"repl_id": "bash", "session_id": session_id,
+                  "code": "echo event; sleep 0.5; echo done"})
+        execution_id = job["execution_id"]
+        seen = set()
+        while "execution.completed" not in seen:
+            event = receive_message(stream)
+            assert event
+            if event.get("session_id") != session_id:
+                continue
+            assert "code" not in event and "output" not in event
+            seen.add(event["type"])
+        assert {"execution.started", "execution.output", "execution.completed",
+                "session.created", "session.updated"} <= seen
+        assert api("/v1/executions/" + execution_id)["output"] == "event\ndone\n"
+        api("/v1/sessions/reset", {"session_id": session_id})
+        while True:
+            event = receive_message(stream)
+            if event["type"] == "session.closed" and event["session_id"] == session_id:
+                break
+        send(sock, {"type": "unsubscribe_events"})
+        send(sock, {"type": "ping"})
+        assert receive_message(stream) == {"type": "pong"}
+    print("WebSocket authentication, reconnect, multiplexing, events and HTTP recovery passed")
 
 if __name__ == "__main__":
     main()
