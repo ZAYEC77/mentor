@@ -4,6 +4,19 @@ const MentorSidebar = (() => {
   let host, shadow, panel, list, selected, timer, refreshing=false, serial=0, busy=false, editor, runButton, targetInfo, notice, cwdButton, cwdInfo, targetSelect, changeButton, connectionInfo, terminalButton, connected=false, selecting=false, targetSignature='';
   const cwdBySession=new Map();
   let metadata=null;
+  let eventPort=null,eventKey=null,eventTimer=null,refreshAgain=false,eventHealthy=false;
+  function closeEvents(){const port=eventPort;eventPort=null;eventKey=null;eventHealthy=false;clearTimeout(eventTimer);eventTimer=null;if(port)try{port.disconnect();}catch{}}
+  function scheduleRefresh(){if(eventTimer!==null)return;eventTimer=setTimeout(()=>{eventTimer=null;refresh();},100);}
+  function followEvents(target){
+    if(!target.sessionEvents||!target.persistent||panel?.hidden){closeEvents();return;}
+    const signature=JSON.stringify([location.href,target.targetVersion,target.sessionId,target.serverId]);
+    if(eventPort&&eventKey===signature)return;
+    closeEvents();let port;try{port=chrome.runtime.connect({name:"mentor-events"});}catch{return;}
+    eventPort=port;eventKey=signature;
+    port.onMessage.addListener(message=>{if(port!==eventPort)return;if(message.type==="changed"){eventHealthy=true;scheduleRefresh();}else if(message.type==="unavailable"){closeEvents();}});
+    port.onDisconnect.addListener(()=>{if(port===eventPort){closeEvents();scheduleRefresh();}});
+    try{port.postMessage({type:"subscribe",sessionId:target.sessionId,targetVersion:target.targetVersion});}catch{closeEvents();}
+  }
   const pending=new Set();
   // Dismissals are tab-local and suppress rediscovery of the same server execution.
   const dismissed=new Set();
@@ -108,7 +121,8 @@ const MentorSidebar = (() => {
     }
   }
   async function refresh() {
-    if(refreshing||selecting)return;
+    if(selecting||panel?.hidden)return;
+    if(refreshing){refreshAgain=true;return;}
     refreshing=true;
     const page=location.href;
     try {
@@ -120,7 +134,7 @@ const MentorSidebar = (() => {
       const target=await request({type:"target"});
       if(page!==location.href||selecting)return;
       if(!selected||key(selected)!==key(target))metadata=null;
-      selected=target;connected=false;
+      selected=target;connected=false;followEvents(target);
       if(target.persistent){
         try{const info=await request({type:"metadata",...identity(target)});if(page!==location.href||selecting)return;metadata=info;connected=true;}
         catch{metadata=null;}
@@ -154,7 +168,7 @@ const MentorSidebar = (() => {
       const completed=records.filter(r=>!r.inline&&r.durationMs!==undefined);
       for(const record of completed.slice(50))records.splice(records.indexOf(record),1);
     } catch(err) {connected=false;}
-    finally{refreshing=false;render();}
+    finally{refreshing=false;render();if(refreshAgain){refreshAgain=false;scheduleRefresh();}}
   }
   async function runOwn(source,checkCwd=false){
     if(busy||!source.trim())return;
@@ -249,7 +263,7 @@ const MentorSidebar = (() => {
     cwdButton.addEventListener("click",e=>{if(e.isTrusted)runOwn("pwd",true);});
     for(const type of ["keydown","keypress","keyup","beforeinput","input","copy","cut","paste","compositionstart","compositionupdate","compositionend"])window.addEventListener(type,e=>{if(e.composedPath().includes(host)){e.stopImmediatePropagation();if(type==="keydown"&&e.isTrusted&&e.composedPath().includes(handle)&&["ArrowLeft","ArrowRight","Home","End"].includes(e.key)){e.preventDefault();const [min,max]=bounds();applyWidth(e.key==="Home"?min:e.key==="End"?max:Number(handle.getAttribute("aria-valuenow"))+(e.key==="ArrowLeft"?20:-20),true);return;}if(type==="keydown"&&!e.isComposing&&e.isTrusted&&(e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();runOwn(editor.value);}}},true);
     list=el("div");panel.append(header,session,consoleBox,el("strong","Execution history"),list);
-    function setOpen(open) {panel.hidden=!open;handle.hidden=!open;toggle.hidden=open;toggle.setAttribute("aria-expanded",String(open)); if(open) {render();refresh();timer=setInterval(refresh,2000);}else{clearInterval(timer);} }
+    function setOpen(open) {panel.hidden=!open;handle.hidden=!open;toggle.hidden=open;toggle.setAttribute("aria-expanded",String(open)); if(open) {render();refresh();let ticks=0;timer=setInterval(()=>{if(!eventHealthy||!eventPort||++ticks%5===0)refresh();},2000);}else{clearInterval(timer);closeEvents();} }
     toggle.addEventListener("click",e=>{if(e.isTrusted)setOpen(true);});
     close.addEventListener("click",e=>{if(e.isTrusted){setOpen(false);toggle.focus();}});
 
