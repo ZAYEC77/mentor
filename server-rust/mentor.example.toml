@@ -5,3 +5,7 @@ inherit_env = true
 login_shell = false
 timeout_seconds = 300
 idle_seconds = 1800
+
+# Opt in to discovery of existing non-interactive sudo permissions.
+# This does not grant or revoke permissions.
+sudo_mode = "disabled"

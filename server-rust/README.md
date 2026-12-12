@@ -23,3 +23,13 @@ For unattended startup, always pass --config. Without a terminal and without a c
 ## Web terminal
 
 Open `/terminal` on the same server address and enter the server token. Select an existing persistent session from recent executions, or create a new session. The console uses the same execution API and interpreter state as the extension, with live polling and cancellation. The most recent 20 executions are rendered; command text and output are held in the bounded in-memory execution registry, not persisted. The browser keeps the token in memory only. The page is embedded in the binary and has no external assets. This is a command-oriented REPL viewer, not a PTY: interactive stdin, terminal resize and full-screen applications are not supported. Only use on a trusted network.
+
+## Passwordless sudo (existing system policy)
+
+Mentor always runs as a regular user. To opt into reporting existing passwordless sudo permissions, set `sudo_mode = "existing"` in the TOML config or select `existing` during interactive setup and confirm the warning. The default is `disabled`, which disables the probe, not OS permissions.
+
+An administrator must configure any needed sudo permissions separately using the host's normal `visudo` workflow. Prefer a dedicated account and a narrowly scoped command policy. Enter your password only in the local administrative terminal if sudo requests it; never put it in Mentor, its configuration, a REPL command, or the browser. Mentor does not install sudoers rules, store passwords, or enable sudo remotely.
+
+The authenticated REPL discovery endpoint probes `/usr/bin/sudo -k -n /usr/bin/true` with closed stdin and a two-second timeout. The `-k` option ignores cached authentication for this invocation. The result is `available`, `unavailable`, or `disabled`. A positive result applies only to the probe command, not arbitrary commands; a negative result does not exclude command-specific permissions. The browser shows the last discovery result; refresh the server in the popup to recheck.
+
+Use `sudo -n` with a command explicitly permitted by your system policy. If authorization is absent, the command fails rather than asking for a password. Persistent NOPASSWD policies survive server restarts and reboot. Revoke permissions locally with the administrator's sudoers workflow, and stop Mentor and terminate any existing privileged processes if access must be withdrawn. Unrestricted sudo makes the Mentor bearer token effectively a root credential; do not expose the server to untrusted networks. Cancellation of privileged descendants is not guaranteed by the unprivileged server.

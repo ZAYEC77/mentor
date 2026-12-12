@@ -64,10 +64,15 @@ fn configure<R:BufRead,W:Write>(input:&mut R,out:&mut W,mut addresses:Vec<Interf
     let login_shell=ask(input,out,"Bash login shell (y/n)","n",boolean)?;
     let timeout_seconds=ask(input,out,"Default execution timeout in seconds (1–1800)","300",|s|s.parse::<u64>().ok().filter(|n|(1..=1800).contains(n)))?;
     let idle_seconds=ask(input,out,"Idle session lifetime in seconds","1800",|s|s.parse::<u64>().ok().filter(|n|*n>0))?;
+    let sudo_mode=ask(input,out,"Passwordless sudo discovery (disabled/existing)","disabled",|s|match s{"disabled"=>Some(super::sudo::Mode::Disabled),"existing"=>Some(super::sudo::Mode::Existing),_=>None})?;
+    if sudo_mode==super::sudo::Mode::Existing {
+        writeln!(out,"Warning: existing NOPASSWD rules may grant remote clients root access. Mentor does not install or change sudoers rules.")?;
+        if !ask(input,out,"Confirm sudo discovery (y/n)","n",boolean)?{return Err(io::Error::new(io::ErrorKind::Interrupted,"Sudo discovery declined"));}
+    }
     let bind=socket(address,port).to_string();
     writeln!(out,"\nBind: {bind}\nWorking directory: {}\nInherit environment: {inherit_env}\nLogin shell: {login_shell}\nTimeout: {timeout_seconds}s\nIdle lifetime: {idle_seconds}s",workdir.display())?;
     if !ask(input,out,"Start server (y/n)","y",boolean)?{return Err(io::Error::new(io::ErrorKind::Interrupted,"Startup cancelled"));}
-    Ok(Config{bind,workdir,inherit_env,login_shell,timeout_seconds,idle_seconds})
+    Ok(Config{bind,workdir,inherit_env,login_shell,timeout_seconds,idle_seconds,sudo_mode})
 }
 pub(super) fn interactive()->io::Result<Config>{
     let stdin=io::stdin();let stderr=io::stderr();
@@ -81,15 +86,24 @@ mod tests{
     use super::*;
     fn loopback()->Vec<Interface>{vec![Interface{name:"lo".into(),ip:Ipv4Addr::LOCALHOST.into(),scope:0}]}
     #[test]fn defaults(){
-        let mut input=io::Cursor::new(b"\n\n\n\n\n\n\n\n");let mut out=vec![];
+        let mut input=io::Cursor::new(b"\n\n\n\n\n\n\n\n\n");let mut out=vec![];
         let c=configure(&mut input,&mut out,loopback(),std::env::current_dir().unwrap()).unwrap();
-        assert_eq!(c.bind,"127.0.0.1:8090");assert!(c.inherit_env);assert!(!c.login_shell);assert_eq!(c.timeout_seconds,300);assert_eq!(c.idle_seconds,1800);
+        assert_eq!(c.bind,"127.0.0.1:8090");assert!(c.inherit_env);assert!(!c.login_shell);assert_eq!(c.timeout_seconds,300);assert_eq!(c.idle_seconds,1800);assert_eq!(c.sudo_mode,super::super::sudo::Mode::Disabled);
     }
     #[test]fn custom_and_invalid_port(){
-        let mut input=io::Cursor::new(b"1\n0\n99999\n9090\n/\nn\ny\n60\n120\ny\n");let mut out=vec![];
+        let mut input=io::Cursor::new(b"1\n0\n99999\n9090\n/\nn\ny\n60\n120\ndisabled\ny\n");let mut out=vec![];
         let c=configure(&mut input,&mut out,loopback(),std::env::current_dir().unwrap()).unwrap();
         assert_eq!(c.bind,"127.0.0.1:9090");assert_eq!(c.workdir,PathBuf::from("/"));assert!(!c.inherit_env);assert!(c.login_shell);assert_eq!(c.timeout_seconds,60);assert_eq!(c.idle_seconds,120);
         assert!(String::from_utf8(out).unwrap().contains("Invalid value"));
+    }
+    #[test]fn existing_requires_confirmation(){
+        let mut input=io::Cursor::new(b"\n\n\n\n\n\n\nexisting\nn\n");
+        assert!(configure(&mut input,&mut vec![],loopback(),std::env::current_dir().unwrap()).is_err());
+    }
+    #[test]fn existing_confirmed(){
+        let mut input=io::Cursor::new(b"\n\n\n\n\n\n\nexisting\ny\ny\n");
+        let c=configure(&mut input,&mut vec![],loopback(),std::env::current_dir().unwrap()).unwrap();
+        assert_eq!(c.sudo_mode,super::super::sudo::Mode::Existing);
     }
     #[test]fn eof_cancels(){assert!(configure(&mut io::Cursor::new(b""),&mut vec![],loopback(),PathBuf::from("/")).is_err());}
     #[test]fn remote_requires_confirmation(){
