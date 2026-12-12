@@ -7,6 +7,18 @@ const MentorExecution = (() => {
     const delimiter = "\x60".repeat(longest + 1);
     return delimiter + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + delimiter;
   }
+  function formatDuration(ms) {
+    const raw = ms + " ms";
+    if (!Number.isFinite(ms) || ms < 1000) return raw;
+    const seconds = Math.floor(ms / 1000);
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds / 60) % 60;
+    const remainder = seconds % 60;
+    const readable = hours ? hours + "h " + minutes + "m " + remainder + "s"
+      : minutes ? minutes + "m " + remainder + "s"
+      : (ms / 1000).toFixed(3).replace(/0+$/, "").replace(/\.$/, "") + "s";
+    return raw + " (" + readable + ")";
+  }
   function format({result, code, modified, language}) {
     const flags = [modified && "Command edited before execution", result.sessionCreated && "New session", result.sessionLost && "Session lost; next execution starts fresh", result.truncated && "Output truncated"].filter(Boolean);
     return "\n" + (flags.length ? flags.join("; ") + "\n" : "") +
@@ -111,7 +123,7 @@ const MentorExecution = (() => {
             fullText = text;
             outputText = String(result.output ?? "");
             $("output").value = outputText;
-            $("execution-status").textContent = result.status + " · " + durationMs + " ms" + (Number.isInteger(result.exitCode) ? " · Exit code: " + result.exitCode : "") + (result.truncated ? " · Output truncated" : "") + (result.unconfirmed ? " · Execution outcome unknown" : "") + (result.sessionLost ? " · Session lost" : "");
+            $("execution-status").textContent = result.status + " · " + formatDuration(durationMs) + (Number.isInteger(result.exitCode) ? " · Exit code: " + result.exitCode : "") + (result.truncated ? " · Output truncated" : "") + (result.unconfirmed ? " · Execution outcome unknown" : "") + (result.sessionLost ? " · Session lost" : "");
             $("stop").hidden = true;
             $("insert-full").hidden = false;
             $("insert-output").hidden = false;
@@ -171,6 +183,6 @@ const MentorExecution = (() => {
       } catch (e) {finish(null);}
     });
   }
-  return {fence, format, open};
+  return {fence, format, formatDuration, open};
 })();
 if (typeof module !== "undefined") module.exports = MentorExecution;
