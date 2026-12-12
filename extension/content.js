@@ -28,11 +28,12 @@
           const event=new ClipboardEvent("paste",{clipboardData,bubbles:true,cancelable:true,composed:true});
           const before=editor.textContent;
           const handled=!editor.dispatchEvent(event);
-          if(handled && editor.textContent!==before){
+          // ChatGPT may consume large pastes as document attachments instead
+          // of changing the editor text. Cancellation means the host owns the
+          // paste; do not retry or reopen the modal while it processes it.
+          if(handled){
             method="paste";inserted=true;return true;
           }
-          // A cancelled event may be handled asynchronously. Never insert twice.
-          if(handled){method="paste-cancelled";return false;}
           if(editor.textContent!==before){method="paste";inserted=true;return true;}
         }
       }
