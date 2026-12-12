@@ -1,4 +1,5 @@
 mod setup;
+mod sudo;
 mod websocket;
 mod events;
 mod diagnostics;
@@ -39,8 +40,8 @@ for line in sys.stdin:
 struct Args{#[arg(long)]config:Option<PathBuf>}
 #[derive(Deserialize)]
 #[serde(default,deny_unknown_fields)]
-struct Config{bind:String,workdir:PathBuf,inherit_env:bool,login_shell:bool,timeout_seconds:u64,idle_seconds:u64}
-impl Default for Config{fn default()->Self{Self{bind:"127.0.0.1:8090".into(),workdir:"/tmp".into(),inherit_env:true,login_shell:false,timeout_seconds:300,idle_seconds:1800}}}
+struct Config{bind:String,workdir:PathBuf,inherit_env:bool,login_shell:bool,timeout_seconds:u64,idle_seconds:u64,sudo_mode:sudo::Mode}
+impl Default for Config{fn default()->Self{Self{bind:"127.0.0.1:8090".into(),workdir:"/tmp".into(),inherit_env:true,login_shell:false,timeout_seconds:300,idle_seconds:1800,sudo_mode:sudo::Mode::Disabled}}}
 fn random_hex()->String{let mut b=[0u8;32];OsRng.fill_bytes(&mut b);b.iter().map(|b|format!("{b:02x}")).collect()}
 // Quote source as one shell word, preserving every newline and metacharacter.
 fn shell_quote(code:&str)->String{format!("'{}'",code.replace('\'',"'\\''"))}
@@ -111,7 +112,8 @@ fn authorized(a:&App,h:&HeaderMap)->bool{h.get("authorization").and_then(|v|v.to
 fn valid_id(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 async fn repls(State(a):State<Arc<App>>,h:HeaderMap)->Response{
  if !authorized(&a,&h){return error(StatusCode::UNAUTHORIZED,"Unauthorized");}
- Json(json!({"repls":[{"id":"bash","name":"Bash","persistent":true,"async_execution":true,"web_terminal":true,"websocket_execution":true,"session_events":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800},{"id":"python","name":"Python","persistent":true,"async_execution":true,"web_terminal":true,"websocket_execution":true,"session_events":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800}]})).into_response()
+ let sudo_status=sudo::status(a.config.sudo_mode).await;
+ Json(json!({"repls":[{"id":"bash","name":"Bash","sudo_status":sudo_status,"persistent":true,"async_execution":true,"web_terminal":true,"websocket_execution":true,"session_events":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800},{"id":"python","name":"Python","persistent":true,"async_execution":true,"web_terminal":true,"websocket_execution":true,"session_events":true,"default_timeout_seconds":a.config.timeout_seconds,"max_timeout_seconds":1800}]})).into_response()
 }
 #[derive(Deserialize)]
 struct Request{repl_id:String,code:String,session_id:Option<String>,timeout_seconds:Option<u64>}
@@ -278,6 +280,10 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
  if config.timeout_seconds==0||config.timeout_seconds>1800||config.idle_seconds==0{return Err("Invalid timeout (1..1800 seconds) or idle interval".into());}
  if !config.workdir.is_dir(){return Err("Invalid workdir".into());}
  let token=match std::env::var("MENTOR_TOKEN"){Ok(s) if s.len()>=32=>s,Ok(_)=>return Err("MENTOR_TOKEN must be at least 32 characters".into()),Err(std::env::VarError::NotPresent)=>random_hex(),Err(e)=>return Err(e.into())};
+ if config.sudo_mode==sudo::Mode::Existing {
+  eprintln!("Warning: passwordless sudo may grant remote REPL clients root access. Use only trusted networks and protect the token.");
+  eprintln!("Passwordless sudo probe: {}",sudo::status(config.sudo_mode).await);
+ }
  let listener=tokio::net::TcpListener::bind(&config.bind).await?;
  eprintln!("Mentor listening on {}",listener.local_addr()?);eprintln!("Mentor token: {token}");
  let a=Arc::new(App{config,token,sessions:Mutex::new(HashMap::new()),stateless:Semaphore::new(1),jobs:Mutex::new(HashMap::new()),controls:Mutex::new(HashMap::new()),ws_slots:Arc::new(Semaphore::new(32)),events:events::EventBus::new()});

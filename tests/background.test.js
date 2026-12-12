@@ -150,3 +150,11 @@ test("open terminal preserves session identity without exposing token or executi
   assert.match((await h.send({...execute(t),type:"openTerminal",sessionId:"b".repeat(64)})).error,/Target changed/);
   assert.equal(h.tabs.length,1);
 });
+
+ test("target list exposes only recognized sudo discovery status",async()=>{
+   const h=harness();
+   h.state.servers[0].repls[0].sudo_status="available";
+   assert.equal((await h.send({type:"targets"})).value.targets[0].sudoStatus,"available");
+   h.state.servers[0].repls[0].sudo_status="unexpected";
+   assert.equal((await h.send({type:"targets"})).value.targets[0].sudoStatus,undefined);
+ });

@@ -6,7 +6,7 @@ async function discover(base,token){
   if(!res.ok)throw Error("Discovery HTTP "+res.status);
   const {repls}=await res.json();
   if(!Array.isArray(repls)||!repls.length||repls.some(r=>typeof r.id!=="string"||!r.id||typeof r.name!=="string")||new Set(repls.map(r=>r.id)).size!==repls.length)throw Error("Invalid REPL list");
-  return repls.map(({id,name,persistent,async_execution,web_terminal,websocket_execution,session_events,default_timeout_seconds,max_timeout_seconds})=>({id,name,persistent:persistent===true,async_execution:async_execution===true,web_terminal:web_terminal===true,websocket_execution:websocket_execution===true,session_events:session_events===true,...(Number.isInteger(default_timeout_seconds)&&Number.isInteger(max_timeout_seconds)&&default_timeout_seconds>=1&&default_timeout_seconds<=max_timeout_seconds&&max_timeout_seconds<=1800?{default_timeout_seconds,max_timeout_seconds}:{})}));
+  return repls.map(({id,name,persistent,async_execution,web_terminal,websocket_execution,session_events,sudo_status,default_timeout_seconds,max_timeout_seconds})=>({id,name,persistent:persistent===true,async_execution:async_execution===true,web_terminal:web_terminal===true,websocket_execution:websocket_execution===true,session_events:session_events===true,...(['available','unavailable','disabled'].includes(sudo_status)?{sudo_status}:{}),...(Number.isInteger(default_timeout_seconds)&&Number.isInteger(max_timeout_seconds)&&default_timeout_seconds>=1&&default_timeout_seconds<=max_timeout_seconds&&max_timeout_seconds<=1800?{default_timeout_seconds,max_timeout_seconds}:{})}));
 }
 async function refreshServer(id){
   const original=servers.find(s=>s.id===id);
@@ -24,7 +24,7 @@ function render(){
   $("target").replaceChildren(new Option("Choose REPL",""));
   $("servers").replaceChildren();
   for(const s of servers){
-    for(const r of s.repls){const value=JSON.stringify({serverId:s.id,replId:r.id});$("target").add(new Option(s.name+" / "+r.name+(r.persistent?" (persistent available)":""),value));}
+    for(const r of s.repls){const value=JSON.stringify({serverId:s.id,replId:r.id});$("target").add(new Option(s.name+" / "+r.name+(r.persistent?" (persistent available)":"")+(r.sudo_status==="available"?" · sudo probe OK":r.sudo_status==="unavailable"?" · sudo probe failed":""),value));}
     const row=document.createElement("div");const label=document.createElement("span");label.textContent=s.name;
     const remove=document.createElement("button");remove.textContent="Remove";remove.onclick=async()=>{servers=servers.filter(x=>x.id!==s.id);if(selected?.serverId===s.id)selected=null;await save();};const refresh=document.createElement("button");refresh.textContent="Refresh";refresh.title="Discover capabilities without changing session identity";refresh.onclick=async()=>{refresh.disabled=true;try{await refreshServer(s.id);$("status").textContent="Server capabilities updated";}catch(e){$("status").textContent=e.message;}finally{refresh.disabled=false;}};row.append(label,refresh,remove);$("servers").append(row);
   }

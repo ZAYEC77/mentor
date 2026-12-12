@@ -129,7 +129,7 @@ const MentorSidebar = (() => {
       const options=await request({type:"targets"});
       if(page!==location.href||selecting)return;
       const signature=JSON.stringify(options.targets);
-      if(signature!==targetSignature){targetSignature=signature;targetSelect.replaceChildren(new Option("Choose REPL",""));for(const t of options.targets)targetSelect.add(new Option(t.label,JSON.stringify({serverId:t.serverId,replId:t.replId})));}
+      if(signature!==targetSignature){targetSignature=signature;targetSelect.replaceChildren(new Option("Choose REPL",""));for(const t of options.targets)targetSelect.add(new Option(t.label+(t.sudoStatus==="available"?" · sudo probe OK":t.sudoStatus==="unavailable"?" · sudo probe failed":""),JSON.stringify({serverId:t.serverId,replId:t.replId})));}
       targetSelect.value=options.selected?JSON.stringify({serverId:options.selected.serverId,replId:options.selected.replId}):"";
       const target=await request({type:"target"});
       if(page!==location.href||selecting)return;
