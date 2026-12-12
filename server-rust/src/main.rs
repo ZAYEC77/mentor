@@ -1,5 +1,6 @@
 mod setup;
 mod sudo;
+mod sudo_setup;
 mod websocket;
 mod events;
 mod diagnostics;
@@ -37,7 +38,13 @@ for line in sys.stdin:
     print('\n'+marker+':'+str(status),flush=True)
 "#;
 #[derive(Parser)]
-struct Args{#[arg(long)]config:Option<PathBuf>}
+struct Args{
+ #[arg(long, conflicts_with_all=["sudo_setup","sudo_status"])]config:Option<PathBuf>,
+ /// Locally prepare a reviewable sudo policy; never installs it.
+ #[arg(long, conflicts_with="sudo_status")]sudo_setup:bool,
+ /// Show the current user's sudo policy in the local terminal.
+ #[arg(long)]sudo_status:bool,
+}
 #[derive(Deserialize)]
 #[serde(default,deny_unknown_fields)]
 struct Config{bind:String,workdir:PathBuf,inherit_env:bool,login_shell:bool,timeout_seconds:u64,idle_seconds:u64,sudo_mode:sudo::Mode}
@@ -276,7 +283,10 @@ async fn web_terminal_js()->Response{
 #[tokio::main]
 async fn main()->Result<(),Box<dyn std::error::Error>>{
  if unsafe{libc::geteuid()}==0{return Err("Do not run Mentor as root".into());}
- let args=Args::parse();let config:Config=match args.config{Some(p)=>toml::from_str(&std::fs::read_to_string(p)?)?,None=>setup::interactive()?};
+ let args=Args::parse();
+ if args.sudo_setup {sudo_setup::interactive()?;return Ok(());}
+ if args.sudo_status {sudo_setup::show_status()?;return Ok(());}
+ let config:Config=match args.config{Some(p)=>toml::from_str(&std::fs::read_to_string(p)?)?,None=>setup::interactive()?};
  if config.timeout_seconds==0||config.timeout_seconds>1800||config.idle_seconds==0{return Err("Invalid timeout (1..1800 seconds) or idle interval".into());}
  if !config.workdir.is_dir(){return Err("Invalid workdir".into());}
  let token=match std::env::var("MENTOR_TOKEN"){Ok(s) if s.len()>=32=>s,Ok(_)=>return Err("MENTOR_TOKEN must be at least 32 characters".into()),Err(std::env::VarError::NotPresent)=>random_hex(),Err(e)=>return Err(e.into())};
