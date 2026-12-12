@@ -132,7 +132,7 @@
           if(activity) MentorSidebar.finish(activity,result,durationMs);
           const text=MentorExecution.format({label,result,code:approval.code,durationMs,modified:approval.code!==source,language:({bash:"bash",python:"python",zsh:"zsh"})[target.replId]||""});
           status.textContent=result.status;
-          const output=document.createElement("details");const summary=document.createElement("summary");summary.textContent="Execution · "+result.status+" · "+durationMs+" ms";const body=document.createElement("pre");body.textContent=text;output.append(summary,body);
+          const output=document.createElement("details");const summary=document.createElement("summary");summary.textContent="Execution · "+result.status+" · "+MentorExecution.formatDuration(durationMs);const body=document.createElement("pre");body.textContent=text;output.append(summary,body);
           const add=document.createElement("button");add.type="button";add.textContent="Insert result";
           add.addEventListener("click",e=>{if(e.isTrusted&&location.href===page&&eligible(block))status.textContent=insert(text)?"Inserted":"Composer unavailable";});
           output.append(add);results.append(output);
