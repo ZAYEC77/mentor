@@ -73,8 +73,8 @@ test('observer skips composer mutations and detects new code blocks', () => {
   callback([{target:{nodeType:1,closest:()=>null},addedNodes:[code],removedNodes:[]}]);
   assert.equal(scans,2);
 });
-test('composer paste uses one transaction, with native fallback only when unhandled', () => {
-  for(const mode of ['handled','unhandled','cancelled']){
+test('composer accepts attachment paste without editor text changes and falls back only when unhandled', () => {
+  for(const mode of ['handled','unhandled','attachment']){
     let nativeCalls=0, pasteCalls=0;
     const editor={
       textContent:'draft',isConnected:true,closest:()=>null,
@@ -100,7 +100,7 @@ test('composer paste uses one transaction, with native fallback only when unhand
       DataTransfer:class {setData(type,value){this.value=value;}},
       MutationObserver:class {observe(){}},requestAnimationFrame:cb=>cb()
     });
-    assert.equal(sidebar.insertResult('\\nresult'),mode!=='cancelled');
+    assert.equal(sidebar.insertResult('\\nresult'),true);
     assert.equal(pasteCalls,1);
     assert.equal(nativeCalls,mode==='unhandled'?1:0);
   }
