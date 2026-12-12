@@ -9,12 +9,38 @@
     return candidates.find(el=>el===document.activeElement)||candidates.at(-1);
   }
   function insert(text){
+    const started=performance.now();
     const editor=findComposer();
     if(!editor || !editor.isConnected) return false;
-    editor.focus();
-    if(editor instanceof HTMLTextAreaElement){editor.setSelectionRange(editor.value.length,editor.value.length);}
-    else {const range=document.createRange();range.selectNodeContents(editor);range.collapse(false);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);}
-    return document.execCommand("insertText",false,text);
+    let method="insertText", inserted=false;
+    try {
+      editor.focus();
+      if(editor instanceof HTMLTextAreaElement){
+        editor.setSelectionRange(editor.value.length,editor.value.length);
+      } else {
+        const range=document.createRange();range.selectNodeContents(editor);range.collapse(false);
+        const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+        // ProseMirror handles plain-text paste in a single editor transaction.
+        // An unhandled synthetic paste has no native default action.
+        if(typeof ClipboardEvent==="function" && typeof DataTransfer==="function"){
+          const clipboardData=new DataTransfer();
+          clipboardData.setData("text/plain",text);
+          const event=new ClipboardEvent("paste",{clipboardData,bubbles:true,cancelable:true,composed:true});
+          const before=editor.textContent;
+          const handled=!editor.dispatchEvent(event);
+          if(handled && editor.textContent!==before){
+            method="paste";inserted=true;return true;
+          }
+          // A cancelled event may be handled asynchronously. Never insert twice.
+          if(handled){method="paste-cancelled";return false;}
+          if(editor.textContent!==before){method="paste";inserted=true;return true;}
+        }
+      }
+      inserted=document.execCommand("insertText",false,text);
+      return inserted;
+    } finally {
+      console.debug("[Mentor] composer insertion",{method,inserted,characters:text.length,durationMs:Math.round(performance.now()-started)});
+    }
   }
   if(typeof MentorSidebar!=="undefined")MentorSidebar.insertResult=insert;
   // Only decorate submitted messages, never the composer or an inline editor.
@@ -115,7 +141,20 @@
     }
   }
   function start(){
-    let scheduled=false;new MutationObserver(()=>{if(!scheduled){scheduled=true;requestAnimationFrame(()=>{scheduled=false;scan();});}}).observe(document.body,{childList:true,subtree:true});scan();
+    let scheduled=false;
+    new MutationObserver((records=[])=>{
+      // Composer edits and Mentor's own output cannot introduce eligible blocks.
+      if(!records.some(record=>{
+        const target=record.target.nodeType===1?record.target:record.target.parentElement;
+        if(target?.closest(editorSelector+", .mentor-controls"))return false;
+        const nodes=[...record.addedNodes,...record.removedNodes];
+        return nodes.some(node=>node.nodeType===1 && !node.matches(".mentor-controls") &&
+          (node.matches('main, pre, code, [data-code-block="true"], [data-code-block-controls], '+messageSelector) ||
+           node.querySelector('main, pre, code, [data-code-block="true"], [data-code-block-controls]'))) ||
+          !!target?.closest('[data-code-block="true"], pre');
+      }))return;
+      if(!scheduled){scheduled=true;requestAnimationFrame(()=>{scheduled=false;scan();});}
+    }).observe(document.body,{childList:true,subtree:true});scan();
   }
   if (document.body) start();
   else document.addEventListener("DOMContentLoaded", start, {once:true});
