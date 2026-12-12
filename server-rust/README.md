@@ -39,3 +39,7 @@ Use `sudo -n` with a command explicitly permitted by your system policy. If auth
 Run `./target/release/mentor-server --sudo-status` in your administrative terminal to list the current account's effective sudo policy. Sudo itself may request your password. The runner does not capture it and does not start the HTTP listener.
 
 Run `./target/release/mentor-server --sudo-setup` to interactively select exact diagnostic commands and print a proposed policy for administrator review. All selections default to no. This intentionally does not install, overwrite or remove system files. Use your normal administrator-approved visudo workflow to apply or revoke reviewed rules, and validate the whole policy. Existing files, including /etc/sudoers.d/90-mentor, are untouched. No remote API is provided. Do not confuse the diagnostic selections with unrestricted Docker or systemd administration, which may provide root-equivalent access. The proposal does not replace existing rules or reduce existing privileges.
+
+### sudo-rs compatibility
+
+The local CLI displays the implementation and version from `/usr/bin/sudo --version`. Both classic sudo and sudo-rs use the same conservative literal-argument policy template. In particular, sudo-rs 0.2.13 rejects wildcard and regex command arguments; Mentor does not generate either. Unknown implementations are reported as unknown rather than assumed compatible. The administrator must validate the final host policy with its installed visudo. Detection is informational, not a claim that any command is authorized.
