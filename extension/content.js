@@ -91,13 +91,17 @@
         if(!event.isTrusted||run.disabled||!eligible(block))return;
         run.disabled=true;const page=location.href;
         try {
-          const target=await request({type:"target"});
           const liveCode=block.querySelector('[data-code-block-source] code, pre code') || (block.matches('pre')?block.querySelector('code'):null);
           if(!eligible(block)||!liveCode)throw Error("Code block unavailable");
           const source=block.closest('[data-chatgpt-copy-code]')?.getAttribute('data-chatgpt-copy-code') ?? liveCode.textContent;
           if(!source.trim())throw Error("Empty code block");
-          const approval=await MentorExecution.open({target,source,isCurrent:()=>location.href===page&&eligible(block)&&bar.isConnected,onInsert:insert});
+          const approval=await MentorExecution.open({loadTarget:async()=>{
+            const started=performance.now();
+            try{return await request({type:"target"});}
+            finally{console.debug("[Mentor] REPL target lookup",{durationMs:Math.round(performance.now()-started)});}
+          },source,isCurrent:()=>location.href===page&&eligible(block)&&bar.isConnected,onInsert:insert});
           if(!approval)return;
+          const target=approval.target;
           if(location.href!==page||!eligible(block))throw Error("Conversation changed");
           status.textContent="Running…";
           const activity=typeof MentorSidebar!=="undefined"?MentorSidebar.begin({target,code:approval.code,page}):null;
