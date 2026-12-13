@@ -110,5 +110,36 @@ with sync_playwright() as p:
     }""")
     page.keyboard.press("Escape")
     page.wait_for_function("window.result === null")
+    # Opening the dialog must not wait for a cold service worker.
+    page.evaluate("""() => {
+      window.result = 'pending';
+      window.__mentorTestExecution.open({
+        source:'echo original',
+        loadTarget:()=>new Promise(resolve=>{window.resolveTarget=resolve;})
+      }).then(value=>window.result=value);
+    }""")
+    assert page.locator("dialog").is_visible()
+    assert page.locator("#target").inner_text() == "Loading REPL target…"
+    assert page.get_by_role("button", name="Execute", exact=True).is_disabled()
+    page.locator("#code").fill("echo edited")
+    page.keyboard.press("Control+Enter")
+    assert page.evaluate("window.result") == "pending"
+    page.evaluate("window.resolveTarget({label:'Delayed',url:'local',persistent:true})")
+    assert page.get_by_role("button", name="Execute", exact=True).is_enabled()
+    assert page.locator("#code").input_value() == "echo edited"
+    page.get_by_role("button", name="Execute", exact=True).click()
+    assert page.evaluate("window.result.code") == "echo edited"
+    assert page.evaluate("window.result.target.label") == "Delayed"
+    page.get_by_role("button", name="Close", exact=True).click()
+    page.evaluate("""() => {
+      window.result = 'pending';
+      window.__mentorTestExecution.open({
+        source:'pwd',loadTarget:()=>Promise.reject(new Error('Target unavailable'))
+      }).then(value=>window.result=value);
+    }""")
+    page.wait_for_function("document.querySelector('[data-mentor-dialog]').shadowRoot.querySelector('#target').textContent === 'Target unavailable'")
+    assert page.get_by_role("button", name="Execute", exact=True).is_disabled()
+    page.get_by_role("button", name="Cancel", exact=True).click()
+    assert page.evaluate("window.result") is None
     browser.close()
 print("PASS: modal keyboard isolation")
