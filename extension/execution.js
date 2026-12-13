@@ -7,6 +7,18 @@ const MentorExecution = (() => {
     const delimiter = "\x60".repeat(longest + 1);
     return delimiter + language + "\n" + text + (text.endsWith("\n") ? "" : "\n") + delimiter;
   }
+  function formatDuration(ms) {
+    const raw = ms + " ms";
+    if (!Number.isFinite(ms) || ms < 1000) return raw;
+    const seconds = Math.floor(ms / 1000);
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds / 60) % 60;
+    const remainder = seconds % 60;
+    const readable = hours ? hours + "h " + minutes + "m " + remainder + "s"
+      : minutes ? minutes + "m " + remainder + "s"
+      : (ms / 1000).toFixed(3).replace(/0+$/, "").replace(/\.$/, "") + "s";
+    return raw + " (" + readable + ")";
+  }
   function format({result, code, modified, language}) {
     const flags = [modified && "Command edited before execution", result.sessionCreated && "New session", result.sessionLost && "Session lost; next execution starts fresh", result.truncated && "Output truncated"].filter(Boolean);
     return "\n" + (flags.length ? flags.join("; ") + "\n" : "") +
@@ -24,7 +36,7 @@ const MentorExecution = (() => {
       window.addEventListener(type, event => intercept?.(event), true);
     }
   }
-  function open({target, source = "", reset = false, isCurrent = () => true, onInsert = () => false}) {
+  function open({target, loadTarget, source = "", reset = false, isCurrent = () => true, onInsert = () => false}) {
     if (active) return Promise.resolve(null);
     active = true;
     const previous = document.activeElement;
@@ -40,18 +52,25 @@ const MentorExecution = (() => {
       : '<h2 id="mentor-title">Execute with Mentor</h2><p id="target"></p><div class="row"><label for="code">Code to execute</label><button id="restore" class="restore">Restore original</button></div><textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" autofocus></textarea><div class="row"><small id="count"></small><small>Ctrl / Cmd + Enter to execute</small></div><div id="timeout-row" hidden><label for="timeout">Timeout (seconds)</label><input id="timeout" type="number" min="1" step="1"></div><section id="result" hidden><label for="output">Execution output</label><textarea id="output" readonly spellcheck="false"></textarea><p id="execution-status" role="status"></p></section><div class="footer"><button id="stop" hidden>Stop</button><button id="cancel">Cancel</button><button id="insert-output" hidden>Insert output</button><button id="insert-full" class="primary" hidden>Insert code and output</button><button id="execute" class="primary">Execute</button></div>';
     shadow.append(style, dialog);
     const $ = id => dialog.querySelector("#" + id);
-    $("target").textContent = target.label + " · " + target.url + (target.persistent ? " · Persistent session" : " · Stateless");
+    let targetReady = !!target;
+    const renderTarget = () => { $("target").textContent = target.label + " · " + target.url + (target.persistent ? " · Persistent session" : " · Stateless"); };
+    if (targetReady) renderTarget(); else $("target").textContent = "Loading REPL target…";
     const editor = $("code");
     const timeout = $("timeout");
-    const timeoutEnabled = !!(timeout && target.asyncExecution && Number.isInteger(target.maxTimeout) && target.maxTimeout>=1);
-    if(timeoutEnabled){$("timeout-row").hidden=false;timeout.max=String(target.maxTimeout);timeout.value=String(target.defaultTimeout??target.maxTimeout);}
+    let timeoutEnabled = false;
+    const configureTimeout = () => {
+      timeoutEnabled = !!(timeout && target?.asyncExecution && Number.isInteger(target.maxTimeout) && target.maxTimeout>=1);
+      if(timeoutEnabled){$("timeout-row").hidden=false;timeout.max=String(target.maxTimeout);timeout.value=String(target.defaultTimeout??target.maxTimeout);}
+    };
+    configureTimeout();
+    $("execute").disabled = !targetReady;
     let updateEditor = () => {};
     let approved = false, completed = false, fullText = "", outputText = "", stopExecution = null;
     if (editor) {
       editor.value = source;
       const update = () => {
         $("count").textContent = editor.value.split("\n").length + " lines · " + editor.value.length + " characters" + (editor.value !== source ? " · Modified" : "");
-        $("execute").disabled = approved || !editor.value.trim() || editor.value.length > 65536 || (timeoutEnabled && (!Number.isInteger(timeout.valueAsNumber) || !timeout.validity.valid));
+        $("execute").disabled = !targetReady || approved || !editor.value.trim() || editor.value.length > 65536 || (timeoutEnabled && (!Number.isInteger(timeout.valueAsNumber) || !timeout.validity.valid));
       };
       updateEditor = update;
       editor.addEventListener("input", update);
@@ -77,7 +96,7 @@ const MentorExecution = (() => {
       };
       const approve = e => {
         updateEditor();
-        if (!e.isTrusted || $("execute").disabled) return;
+        if (!e.isTrusted || !targetReady || $("execute").disabled) return;
         if (!host.isConnected || !isCurrent()) {finish(null); return;}
         if (reset) { finish(true); return; }
         if (approved) return;
@@ -91,6 +110,7 @@ const MentorExecution = (() => {
         $("result").hidden = false;
         $("execution-status").textContent = "Running…";
         resolve({
+          target,
           code: editor.value,
           ...(timeoutEnabled?{timeoutSeconds:timeout.valueAsNumber}:{}),
           progress(reply) {
@@ -111,7 +131,7 @@ const MentorExecution = (() => {
             fullText = text;
             outputText = String(result.output ?? "");
             $("output").value = outputText;
-            $("execution-status").textContent = result.status + " · " + durationMs + " ms" + (Number.isInteger(result.exitCode) ? " · Exit code: " + result.exitCode : "") + (result.truncated ? " · Output truncated" : "") + (result.unconfirmed ? " · Execution outcome unknown" : "") + (result.sessionLost ? " · Session lost" : "");
+            $("execution-status").textContent = result.status + " · " + formatDuration(durationMs) + (Number.isInteger(result.exitCode) ? " · Exit code: " + result.exitCode : "") + (result.truncated ? " · Output truncated" : "") + (result.unconfirmed ? " · Execution outcome unknown" : "") + (result.sessionLost ? " · Session lost" : "");
             $("stop").hidden = true;
             $("insert-full").hidden = false;
             $("insert-output").hidden = false;
@@ -168,9 +188,22 @@ const MentorExecution = (() => {
         observer = new MutationObserver(check);
         observer.observe(document.documentElement, {childList:true, subtree:true});
         timer = setInterval(check, 250);
+        if (!targetReady) {
+          Promise.resolve().then(() => loadTarget()).then(value => {
+            if (settled) return;
+            if (!host.isConnected || !isCurrent()) {finish(null); return;}
+            if (!value) throw Error("REPL target unavailable");
+            target = value; targetReady = true; renderTarget(); configureTimeout();
+            $("execute").disabled = false; updateEditor();
+          }).catch(error => {
+            if (settled) return;
+            $("target").textContent = String(error.message || error);
+            $("execute").disabled = true;
+          });
+        }
       } catch (e) {finish(null);}
     });
   }
-  return {fence, format, open};
+  return {fence, format, formatDuration, open};
 })();
 if (typeof module !== "undefined") module.exports = MentorExecution;

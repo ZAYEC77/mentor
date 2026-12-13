@@ -93,7 +93,7 @@ const MentorSidebar = (() => {
       const group = el("section"), target=items[0].target;
       group.append(el("strong",target.label),el("small",target.sessionId ? "Session "+target.sessionId.slice(0,12) : "Stateless requests"));
       for(const record of items) {
-        const details=el("details"), summary=el("summary",record.status+" · "+(record.durationMs === undefined ? "awaiting server" : record.durationMs+" ms"));
+        const details=el("details"), summary=el("summary",record.status+" · "+(record.durationMs === undefined ? "awaiting server" : MentorExecution.formatDuration(record.durationMs)));
         details.dataset.record=String(record.localId);details.open=expanded.has(details.dataset.record);
         if(record.executionId) summary.textContent+=" · "+record.executionId.slice(0,8);
         const row=el("div");row.className="history-row";
