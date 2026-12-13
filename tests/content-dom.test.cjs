@@ -105,3 +105,15 @@ test('composer accepts attachment paste without editor text changes and falls ba
     assert.equal(nativeCalls,mode==='unhandled'?1:0);
   }
 });
+
+test('execution duration preserves milliseconds and adds readable units', () => {
+  const script = fs.readFileSync(require('node:path').join(__dirname, '../extension/execution.js'), 'utf8');
+  const formatDuration = vm.runInNewContext(script + '\nMentorExecution.formatDuration');
+  assert.equal(formatDuration(0), '0 ms');
+  assert.equal(formatDuration(999), '999 ms');
+  assert.equal(formatDuration(1000), '1000 ms (1s)');
+  assert.equal(formatDuration(1234), '1234 ms (1.234s)');
+  assert.equal(formatDuration(60000), '60000 ms (1m 0s)');
+  assert.equal(formatDuration(80167), '80167 ms (1m 20s)');
+  assert.equal(formatDuration(3661000), '3661000 ms (1h 1m 1s)');
+});
